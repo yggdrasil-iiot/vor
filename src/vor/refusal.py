@@ -18,6 +18,7 @@ REASONS = (
     "sample-unknown",
     "bad-quality",
     "uncertain-rejected",
+    "invalid-value",
     "stale",
     "future-sample",
     "skew-exceeded",

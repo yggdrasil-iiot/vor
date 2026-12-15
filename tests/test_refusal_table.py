@@ -29,7 +29,8 @@ def feed(cache: SampleCache, now: int, *, device: str = DEVICE, **sample) -> Non
     cache.on_message(f"spBv1.0/{GROUP}/NBIRTH/{EDGE}", payload(0))
     sample.setdefault("timestamp", now - 500)
     sample.setdefault("server", now - 400)
-    cache.on_message(topic, payload(1, metric("Temp", VALUE, **sample)))
+    value = sample.pop("value", VALUE)
+    cache.on_message(topic, payload(1, metric("Temp", value, **sample)))
 
 
 class World:
@@ -288,6 +289,25 @@ def test_uncertain_propagated_when_the_policy_says_so(tmp_path):
     feed(w.cache, w.now, status=0x40900000, quality=500)
     out = w.read()
     assert out["verdict"]["usable"] and out["verdict"]["status"] == "usable-uncertain"
+
+
+@pytest.mark.parametrize("value,kind", [(float("nan"), "NaN"), (float("inf"), "+Infinity"),
+                                        (float("-inf"), "-Infinity")])
+def test_invalid_value(tmp_path, value, kind):
+    w = World(tmp_path)
+    feed(w.cache, w.now)
+    assert w.read()["verdict"]["usable"]  # the same binding answers a finite value first
+    feed(w.cache, w.now, value=value)
+    out = w.read()
+    assert out["answer"] is None and out["verdict"]["usable"] is False
+    assert reason(out) == "invalid-value" and out["verdict"]["evidence"]["valueKind"] == kind
+    json.dumps(out, allow_nan=False)  # raises if any non-standard number reached the response
+
+
+def test_bad_quality_decides_before_invalid_value(tmp_path):
+    w = World(tmp_path)
+    feed(w.cache, w.now, value=float("nan"), status=0x80000000, quality=0)
+    assert reason(w.read()) == "bad-quality"
 
 
 def test_stale(tmp_path):
