@@ -19,7 +19,7 @@ Vor는 Yggdrasil IIoT 프로젝트의 거버넌스 기반 리더(governed reader
 
 ## 거부
 
-검사는 아래의 고정된 순서대로 실행되며, 가장 먼저 실패한 검사가 거부 사유를 결정한다. Vor는 레지스트리 외부의 신뢰 키(trusted keys) 파일에 있는 Ed25519 공개 키로 스트림의 DSSE(in-toto Statement v1) 헤드 증명(attestation)을 검증한다. 발행자(publisher)와 승인자(approver)는 서로 다른 주체(principal)여야 하며 키도 달라야 한다. Vor는 레지스트리에 있는 모든 스트림 헤드의 릴리스에서 시맨틱 수명 주기 이벤트를 재생하며, 모든 헤드가 검증을 통과해야 한다.
+검사는 아래의 고정된 순서대로 실행되며, 가장 먼저 실패한 검사가 거부 사유를 결정한다. 다만 알 수 없는 question id는 가장 먼저 거부되고(`binding-invalid`, 규칙 `question-unknown`), 바인딩 누락(`binding-invalid`)은 바인딩 파일 해시 검사(`provenance-mismatch`)보다 먼저 확인되며, 시맨틱 수명주기 재생에 쓰는 다른 스트림의 head 검사는 바인딩 해석 뒤에 실행된다. Vor는 레지스트리 외부의 신뢰 키(trusted keys) 파일에 있는 Ed25519 공개 키로 스트림의 DSSE(in-toto Statement v1) 헤드 증명(attestation)을 검증한다. 발행자(publisher)와 승인자(approver)는 서로 다른 주체(principal)여야 하며 키도 달라야 한다. Vor는 레지스트리에 있는 모든 스트림 헤드의 릴리스에서 시맨틱 수명 주기 이벤트를 재생하며, 모든 헤드가 검증을 통과해야 한다.
 
 | 사유 코드 | 발생 조건 |
 | --- | --- |
@@ -87,7 +87,7 @@ MCP 호스트는 VOR_CONFIG 환경 변수를 설정하고 vor(또는 python -m v
 
 ## 실행 중인 엣지 노드에 합류하기
 
-Vor는 QoS 1로 spBv1.0/#을 구독하며 아무것도 발행(publish)하지 않는다. 세션은 seq 0의 NBIRTH로 시작하며, 시퀀스 번호는 256으로 나눈 나머지(modulo 256) 기준으로 이어져야 한다. 시퀀스 누락, NDEATH, DDEATH, 또는 디코딩할 수 없는 페이로드가 발생하면 다음 birth가 올 때까지 캐시된 샘플을 비운다. 데이터 메시지가 올 때마다 샘플 전체를 덮어쓰며, 이전 메시지의 메타데이터는 이어받지 않는다. 캐시에는 Sparkplug group, 엣지 노드, 디바이스, 메트릭 이름 조합마다 샘플이 하나씩 보관된다(노드 수준 NBIRTH와 NDATA에는 디바이스가 없다). 따라서 한 엣지 노드에 속한 두 디바이스가 같은 메트릭 이름을 발행해도 각자 별도의 샘플이 유지되며, DDEATH가 오면 그 디바이스의 샘플만 삭제된다. question에 바인딩된 디바이스의 샘플은 없지만 같은 엣지 노드의 다른 디바이스(또는 노드 수준 데이터)에 그 메트릭의 샘플이 있으면, Vor는 그 샘플을 평가한다. 덕분에 잘못된 device id로 발행된 데이터는 no-sample이 아니라 location-mismatch로 거부된다. Muninn은 메트릭 타임스탬프에 OPC UA 소스 시각을 넣고, 각 메트릭에 Quality, ua_statuscode, ua_server_timestamp 속성을 추가한다.
+Vor는 QoS 1로 spBv1.0/#을 구독하며 아무것도 발행(publish)하지 않는다. 세션은 seq 0의 NBIRTH로 시작하며, 시퀀스 번호는 256으로 나눈 나머지(modulo 256) 기준으로 이어져야 한다. 시퀀스 누락, NDEATH, 또는 디코딩할 수 없는 페이로드가 발생하면 다음 birth가 올 때까지 캐시된 샘플을 비운다. 데이터 메시지가 올 때마다 샘플 전체를 덮어쓰며, 이전 메시지의 메타데이터는 이어받지 않는다. 캐시에는 Sparkplug group, 엣지 노드, 디바이스, 메트릭 이름 조합마다 샘플이 하나씩 보관된다(노드 수준 NBIRTH와 NDATA에는 디바이스가 없다). 따라서 한 엣지 노드에 속한 두 디바이스가 같은 메트릭 이름을 발행해도 각자 별도의 샘플이 유지되며, DDEATH가 오면 그 디바이스의 샘플만 삭제된다. question에 바인딩된 디바이스의 샘플은 없지만 같은 엣지 노드의 다른 디바이스(또는 노드 수준 데이터)에 그 메트릭의 샘플이 있으면, Vor는 그 샘플을 평가한다. 덕분에 잘못된 device id로 발행된 데이터는 no-sample이 아니라 location-mismatch로 거부된다. Muninn은 메트릭 타임스탬프에 OPC UA 소스 시각을 넣고, 각 메트릭에 Quality, ua_statuscode, ua_server_timestamp 속성을 추가한다.
 
 Vor는 birth를 수신하기 전까지 아무것도 캐시하지 않는다. 엣지 노드의 NBIRTH 이후에 Vor를 시작하면, 엣지 노드가 다시 birth할 때까지 read_governed는 no-sample을 반환한다. Vor는 아무것도 발행하지 않으므로 직접 rebirth를 요청하지 않는다. Sparkplug 기본 호스트 애플리케이션(primary host application)이나 운영자가 rebirth 요청(Node Control/Rebirth = true인 NCMD)을 보낸다. Muninn 자체 CLI에도 이 기능이 있다:
 
@@ -124,7 +124,7 @@ Vor는 `endpointRef`가 있고 형식이 올바른지, 그리고 지정된 인�
 
 `--registry`는 Vor가 읽는 Bifrost 레지스트리(`mappings/`가 들어 있는 디렉터리)다. `--by-key`는 Bifrost가 작성하는 형식의 키 파일(한 줄짜리 base64 PKCS#8)이다. Node id 형식은 `nsu=<namespaceUri>;s=<identifier>`다. `--not-before`의 기본값은 현재 시각이며, `--valid-for`의 기본값은 900초이고 900을 넘을 수 없다.
 
-출력은 `<out-dir>/<cmdId>.dsse.json`(기존 파일을 덮어쓰지 않음)과 JSON 보고서 `{"kind": "proposal", "cmdId", "out", "notBefore", "notAfter"}`이며, 종료 코드는 0이다.
+출력은 `<out-dir>/<cmdId>.dsse.json`(기존 파일을 덮어쓰지 않음)과 JSON 보고서 `{"kind": "proposal", "accepted": true, "cmdId", "out", "notBefore", "notAfter"}`이며, 종료 코드는 0이다. 거부 시에는 `{"kind": "proposal-refusal", "accepted": false, "error", "detail"}`을 출력하고 종료 코드는 1이다.
 
 서명 대신 거부할 때(종료 코드 1, `error`가 담긴 JSON `proposal-refusal`) 다음 코드를 사용한다:
 - `evidence-malformed`
@@ -197,7 +197,7 @@ Bifrost CLI는 수명이 하루 미만인 head를 거부하므로, 게이트가 
 
 `--negative-control`은 Bad 품질에서 usable 응답을 기대하므로 종료 코드 1로 종료해야 한다. 이 실행은 단언이 실패할 수 있음을 보여준다. 통과 여부와 관계없이 실행이 끝나면 시작한 모든 프로세스와 브로커를 중지한다.
 
-CI(`.github/workflows/ci.yml`)는 Linux(Python 3.11과 3.13)와 Windows(Python 3.13)에서 단위 테스트와 ASCII 제품명 검사를 실행한다. 게이트는 실행하지 않으므로 빨간 배지는 컨테이너가 뜨지 않은 문제가 아니라 회귀(regression)를 뜻한다.
+CI(`.github/workflows/ci.yml`)는 Linux(Python 3.11과 3.13)와 Windows(Python 3.13)에서 단위 테스트와 게이트 스크립트 컴파일 검사(`python -m compileall scripts`)를 실행하며, ASCII 제품명 검사는 Linux에서만 실행한다. 게이트는 실행하지 않으므로 빨간 배지는 컨테이너가 뜨지 않은 문제가 아니라 회귀(regression)를 뜻한다.
 
 `scripts/propose_crosscheck.py`는 언어 간 계약을 검증한다. 새 키 두 개(`agent`, `operator`)와 각 명령 권한(command grant)을 넣은 픽스처 레지스트리 사본 위에서, `vor-propose`가 실제 Vor 응답으로 제안(proposal)에 서명하고 Bifrost의 `gates command verify`가 이를 통과시킨다. 이어서 `gates command approve`가 명령 정책에 따라 공동 서명하며, 승인된 엔벨로프(envelope)에는 에이전트의 페이로드 문자열과 서명이 변경 없이 담긴다. `gates command verify --approved`가 이를 통과시키고, 서명 후 입력값을 바꾼 사본은 `command.signature`로 거부된다. 변조 검사 뒤에는 Mixer2의 Method에 붙인 Mixer1의 근거(evidence)를 `vor-propose`가 `link-mismatch`로 거부한다. 같은 진술(statement)에 `vor-propose` 밖에서 에이전트 키로 서명하면 `gates command verify`가 `command.link.mismatch`로 거부한다. 실행에는 `<bifrost>/gates/target/bifrost-gates.jar`와 Java 17+가 필요하다. 9개 단언이 모두 실행되어 성립할 때만 통과한다(종료 코드 0). `--negative-control`은 변조된 사본을 통과시키는 결과를 기대하므로 종료 코드 1로 종료해야 한다. 다른 게이트와 마찬가지로 CI에서는 실행하지 않는다.
 
