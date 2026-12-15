@@ -38,3 +38,32 @@ jobs:
         run: python -m compileall -q scripts
       - name: Test
         run: python -m pytest -q
+
+  # The copies under docs/contracts/upstream are checked against their pins by the control tests.
+  # This job checks the pins themselves: the producer's file at the pinned commit must hash to the
+  # pin. A newer producer version is reported as a notice, not a failure; updating the copy is a PR.
+  contract-pins:
+    name: contract pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pinned copies equal the producers' files
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, sys, urllib.request
+          def get(repo, ref, path):
+              url = f"https://raw.githubusercontent.com/{repo}/{ref}/{path}"
+              with urllib.request.urlopen(url, timeout=30) as r:
+                  return r.read()
+          bad = 0
+          for c in json.load(open("docs/contracts/upstream/pins.json"))["contracts"]:
+              pinned = hashlib.sha256(get(c["producer"], c["commit"], c["path"])).hexdigest()
+              ok = pinned == c["sha256"]
+              bad += not ok
+              print(f'{c["name"]}: {c["producer"]}@{c["commit"][:7]} {"matches" if ok else "DIFFERS from"} the pin')
+              latest = hashlib.sha256(get(c["producer"], "HEAD", c["path"])).hexdigest()
+              if latest != c["sha256"]:
+                  print(f'::notice::{c["name"]} changed in {c["producer"]} after {c["commit"][:7]}; review and update the copy')
+          sys.exit(1 if bad else 0)
+          PY

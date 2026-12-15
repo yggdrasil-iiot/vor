@@ -1,3 +1,6 @@
 # Hash-pinned bytes: Bifrost published these registries and Muninn wrote the captured payloads. A line-ending
 # conversion on checkout would change every digest Vor verifies.
 tests/fixtures/** -text
+
+# Contracts owned by other repositories, kept byte for byte (see docs/contracts/upstream/pins.json).
+docs/contracts/upstream/** -text
