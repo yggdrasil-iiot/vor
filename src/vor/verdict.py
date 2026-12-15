@@ -7,6 +7,8 @@ or the MQTT topic the sample came on. A refusal carries evidence and never the s
 
 from __future__ import annotations
 
+import math
+
 from .head import iso
 from .refusal import DIGEST_RULE, Refusal
 from .release import UNIT_CODES, Governed, policy_valid
@@ -25,6 +27,10 @@ def quality(status_code: int) -> str:
 def _quality_evidence(s: Sample) -> dict:
     return {"ua_statuscode": f"0x{s.status_code:08X}", "severityBits": format((s.status_code >> 30) & 3, "02b"),
             "Quality": s.quality, "source": {"topic": s.topic}}
+
+
+def _non_finite_kind(value: float) -> str:
+    return "NaN" if math.isnan(value) else ("+Infinity" if value > 0 else "-Infinity")
 
 
 def check_skew(source_timestamps: list[int], max_skew_ms: int) -> int:
@@ -61,6 +67,11 @@ def evaluate(g: Governed, sample: Sample | None, now_ms: int) -> dict:
         raise Refusal("bad-quality", **_quality_evidence(sample))
     if q == "uncertain" and policy["uncertainInput"] != "propagate":
         raise Refusal("uncertain-rejected", uncertainInput=policy["uncertainInput"], **_quality_evidence(sample))
+    if isinstance(sample.value, float) and not math.isfinite(sample.value):
+        # NaN and the infinities pass the type check but are not values: refuse them, and name the kind as a
+        # string so the refusal never carries a number that standard JSON cannot write.
+        raise Refusal("invalid-value", valueKind=_non_finite_kind(sample.value), datatype=sample.datatype,
+                      source={"topic": sample.topic})
 
     age = now_ms - basis
     timing = {"ageMs": age, "maxAgeMs": policy["maxAgeMs"], "timestampBasis": policy["timestampBasis"],

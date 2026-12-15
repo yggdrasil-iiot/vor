@@ -35,6 +35,7 @@ Vor는 Yggdrasil IIoT 프로젝트의 거버넌스 기반 리더(governed reader
 | sample-unknown | 샘플에 상태 코드나 소스 타임스탬프(또는 정책이 사용하는 타임스탬프)가 없거나, 샘플 타입이 필드의 숫자 타입과 일치하지 않는 경우. |
 | bad-quality | OPC UA 상태 심각도(severity)가 bad인 경우. |
 | uncertain-rejected | 심각도가 uncertain이고 정책이 uncertain 입력을 전파하지 않는 경우. |
+| invalid-value | 샘플 값이 유한하지 않은 부동소수점 수(NaN, +Infinity, -Infinity)인 경우. 근거(evidence)의 valueKind가 어느 값인지 밝힌다. |
 | future-sample | 평가 대상 타임스탬프가 현재 시각보다 이후인 경우. |
 | stale | 샘플 경과 시간이 maxAgeMs를 초과한 경우. |
 | skew-exceeded | 소스 타임스탬프의 편차 범위가 maxSkewMs를 초과한 경우(단일 스칼라 입력에서는 0). |
