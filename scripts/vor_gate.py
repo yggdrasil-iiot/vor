@@ -145,8 +145,13 @@ class Stack:
     def feed(self, recipes: Path, mappings: Path) -> Path:
         log = self.start("muninn", "java", "-jar", str(self.muninn_jar), "feed", str(recipes), "Line1-Mixer", "1.0.0",
                          ENDPOINT, NS_URI, "Line1/Mixer1", MQTT, GROUP, EDGE,
-                         "--hierarchy", str(mappings), "line1", "mixer1", "--session", "1000")
+                         "--hierarchy", str(mappings), "line1", "mixer1", "--session", "1000",
+                         # The recipe registry is published unsigned; the mapping release is signed, so Muninn is
+                         # told to require its attestations and to allow only the unsigned recipe, by name.
+                         "--require-attestation", "--allow-unsigned-recipe")
         wait_for("the Muninn session", lambda: log_has(log, "session up"), 60)
+        if not log_has(log, " attested; head version "):
+            raise GateFailure(f"Muninn did not report the hierarchy's approval and head attestations ({log})")
         return log
 
     def rebirth(self) -> None:
