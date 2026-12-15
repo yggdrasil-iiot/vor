@@ -1,0 +1,13 @@
+{
+  "about": "Byte copies of contracts owned by other repositories. Each copy must hash to sha256, the producer's file at commit. tests/test_contract_pins.py checks the copy; CI also fetches the producer's file at that commit and compares.",
+  "contracts": [
+    {
+      "name": "q-wire",
+      "producer": "yggdrasil-iiot/muninn",
+      "path": "docs/contracts/q-wire.md",
+      "commit": "9fce655faf9f62046747938307b8c089f25e1f08",
+      "sha256": "222c87fe547f6bd5e441f6c50b167c0b2d80510b312a13ef067cb169b583ea9a",
+      "copy": "docs/contracts/upstream/q-wire.md"
+    }
+  ]
+}
