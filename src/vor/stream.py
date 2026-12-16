@@ -7,6 +7,12 @@ birth. Each sample replaces the previous one whole: metadata is never carried ov
 
 Samples are keyed by group, edge, device and metric, so two devices of one edge that publish the same metric name
 keep a sample each; node-level data (NBIRTH, NDATA) has no device.
+
+Muninn's Q-wire contract v1 (docs/contracts/upstream/q-wire.md): a metric with is_null set is an explicit missing
+reading. It replaces the cached sample of its key at once, so the previous value is never used again, and the
+sample keeps whatever status and timestamps came with it plus the raw `missing_reason` string. A key absent from a
+data message is no new reading: its cached sample stays as it was, previous timestamps included, and ages out
+under the policy like any other sample. Missing readings are counted by their raw reason.
 """
 
 from __future__ import annotations
@@ -20,6 +26,9 @@ from . import sparkplug
 
 NAMESPACE = "spBv1.0"
 QUALITY, UA_STATUSCODE, UA_SERVER_TIMESTAMP = "Quality", "ua_statuscode", "ua_server_timestamp"
+MISSING_REASON = "missing_reason"
+# The missing-reasons table of Q-wire v1. Any other value is still a missing reading (fail closed).
+MISSING_REASONS = ("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch")
 
 
 @dataclass(frozen=True)
@@ -35,6 +44,14 @@ class Sample:
     server_timestamp: int | None
     received_at: int
     seq: int | None
+    missing: bool = False
+    # The raw missing_reason string as received; None when a missing metric carried none.
+    missing_reason: str | None = None
+
+
+def _missing_reason(props: dict) -> str | None:
+    raw = props.get(MISSING_REASON)
+    return raw if raw is None or isinstance(raw, str) else repr(raw)
 
 
 class SampleCache:
@@ -43,6 +60,12 @@ class SampleCache:
         self._lock = threading.Lock()
         self._next_seq: dict[tuple[str, str], int] = {}
         self._samples: dict[tuple[str, str, str | None, str], Sample] = {}
+        self._missing_counts: dict[str | None, int] = {}
+
+    def missing_counts(self) -> dict[str | None, int]:
+        """Missing readings cached since start, by raw missing_reason (None: the metric carried no reason)."""
+        with self._lock:
+            return dict(self._missing_counts)
 
     def get(self, group: str, edge: str, device: str | None, metric: str) -> Sample | None:
         with self._lock:
@@ -104,11 +127,17 @@ class SampleCache:
                 if m.name is None:
                     continue
                 props = m.properties
+                # A missing_reason on a metric that is not null breaks W2; it is read as missing (fail closed).
+                missing = m.is_null or MISSING_REASON in props
+                reason = _missing_reason(props) if missing else None
+                if missing:
+                    self._missing_counts[reason] = self._missing_counts.get(reason, 0) + 1
                 self._samples[(group, edge, device, m.name)] = Sample(
-                    topic=topic, device=device, metric=m.name, datatype=m.datatype, value=m.value,
+                    topic=topic, device=device, metric=m.name, datatype=m.datatype,
+                    value=None if missing else m.value,
                     quality=props.get(QUALITY), status_code=props.get(UA_STATUSCODE),
                     source_timestamp=m.timestamp, server_timestamp=props.get(UA_SERVER_TIMESTAMP),
-                    received_at=received_at, seq=payload.seq)
+                    received_at=received_at, seq=payload.seq, missing=missing, missing_reason=reason)
 
 
 class MqttFeed:

@@ -13,7 +13,7 @@ from .head import iso
 from .refusal import DIGEST_RULE, Refusal
 from .release import UNIT_CODES, Governed, policy_valid
 from .sparkplug import NUMERIC
-from .stream import Sample
+from .stream import MISSING_REASONS, Sample
 
 SEVERITY = {0: "good", 1: "uncertain", 2: "bad", 3: "bad"}
 NUMERIC_TYPES = {"Double", "Float", "Int16", "Int32", "Int64", "UInt16", "UInt32", "UInt64", "Byte", "SByte"}
@@ -53,6 +53,16 @@ def evaluate(g: Governed, sample: Sample | None, now_ms: int) -> dict:
     if sample is None:
         raise Refusal("no-sample", group=g.binding["group"], edge=g.binding["edge"], metric=g.binding["metric"])
 
+    if sample.missing:
+        # An explicit missing reading (Q-wire v1) has no value to judge, whatever its status: a Bad status that
+        # came with it does not make it bad-quality. An unknown reason is still missing; the raw string is kept.
+        raise Refusal("sample-unknown", missing=True, missingReason=sample.missing_reason,
+                      missingReasonKnown=sample.missing_reason in MISSING_REASONS,
+                      hasStatusCode=sample.status_code is not None,
+                      ua_statuscode=None if sample.status_code is None else f"0x{sample.status_code:08X}",
+                      hasSourceTimestamp=sample.source_timestamp is not None,
+                      hasServerTimestamp=sample.server_timestamp is not None, datatype=sample.datatype,
+                      valueType=g.member.get("valueType"), source={"topic": sample.topic})
     basis = sample.source_timestamp if policy["timestampBasis"] == "source" else sample.server_timestamp
     numeric_field = g.member.get("valueType") in NUMERIC_TYPES
     if (sample.status_code is None or sample.source_timestamp is None or basis is None
