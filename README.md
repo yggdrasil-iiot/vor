@@ -183,7 +183,8 @@ python scripts/make_fixtures.py [--bifrost ../bifrost]
 
 ```sh
 python scripts/vor_gate.py
-python scripts/vor_gate.py --negative-control
+python scripts/vor_gate.py --all-signed
+python scripts/vor_gate.py --all-signed --negative-control unit
 ```
 
 Vor는 Muninn의 birth 이후에 시작하므로, 게이트가 먼저 rebirth를 요청하고(Vor는 절대 요청하지 않는다) usable 응답을 기다린다.
@@ -191,12 +192,15 @@ Vor는 Muninn의 birth 이후에 시작하므로, 게이트가 먼저 rebirth를
 게이트 실행 순서:
 - 게이트 (ii): Good 상태에서는 OPC UA 직접 읽기 값과 Vor의 샘플 값이 같고, Vor의 응답에 pin, UCUM 단위, 정책이 포함된다. Bad StatusCode를 쓰면 직접 읽기는 여전히 원시 값을 반환하지만, Vor는 샘플 값 없이 bad-quality로 거부한다.
 - 게이트 (i): 기준 상태에서는 usable, Bad 상태에서는 bad-quality, 다시 Good 상태에서는 usable, 만료된 head에서는 head-expired, 발행된 은퇴(retirement)에서는 meaning-retired가 나온다. 각 단계는 직전 단계와도 달라야 한다.
+- V1-02: 시뮬레이터 값은 200.0, 상태 코드는 0x00000000으로 끝까지 유지된다. 게이트는 세 항목을 하나씩 바꾸며, 각 케이스에서 먼저 usable 기준 상태를 확인하고 거부 응답에 값이 나타나지 않는지도 확인한다. 위치에서는 같은 OPC UA 노드를 장치 `mixer2`로 발행하는 계층으로 Muninn을 다시 시작하면 Vor가 `location-mismatch`로 거부하고, 이어서 Muninn을 `mixer1`로 다시 시작한다. 서명된 매핑에서는 서명된 매핑 파일의 필드 하나를 다시 서명하지 않고 바꾸면 Vor가 그 파일과 기대 SHA-256, 계산된 SHA-256을 근거로 `provenance-mismatch`로 거부하며, 이후 원본 바이트를 복원한다. 단위에서는 시맨틱 `unit`과 매핑 `outputUnit`을 모두 `{"status":"unknown"}`으로 바꾸고 체인을 다시 해시한 뒤 레지스트리 자체 키로 다음 헤드에 서명하며, Vor는 `unit-unknown`으로 거부해야 한다. Bifrost의 CLI는 unit-unknown 매핑의 승인이나 발행을 거부하므로 게이트가 직접 헤드에 서명한다. 원본 바이트를 복원하고 새 헤드에 서명한 뒤에는 Vor가 다시 usable로 응답한다.
+- V2-01: 프로브가 Muninn의 모든 메시지를 디코딩하며, 각 NBIRTH(seq 0) 뒤에는 그 장치의 DBIRTH(seq 1)와 DDATA가 순서대로 이어져야 하고, rebirth 이후 Vor의 usable 응답은 그 장치의 DDATA에서 나와야 한다.
+- V2-02: Vor는 Muninn의 birth 이후에 시작해 처음에는 `no-sample`로 응답한다. 게이트가 별도 호스트로서 rebirth를 한 번 요청하면 Vor는 세 번의 발행 주기(3000 ms) 안에 usable로 응답해야 한다. Vor는 게이트가 소유한 TCP 릴레이만 거쳐 브로커에 접근하며, 이 릴레이가 Vor가 보내는 MQTT 패킷을 센다. Vor는 PUBLISH를 하나도 보내지 않아야 한다.
 
 Bifrost CLI는 수명이 하루 미만인 head를 거부하므로, 게이트가 실행 중에 레지스트리 자체의 합성 키로 만료된 head에 서명한다. Vor에는 시계(clock) 오버라이드도 검사 오버라이드도 없다. 은퇴(retirement)는 Bifrost CLI로 발행한 수명 주기 전용 릴리스다.
 
-실행은 9개 단언(assertion)이 모두 실행되어 성립할 때만 통과한다(종료 코드 0). jar 누락, 포트 48400 사용 중, 브로커 기동 실패, 타임아웃 중 하나라도 발생하면 실패한다(종료 코드 1).
+각 케이스는 PASS, FAIL 또는 BLOCKED와 케이스 ID를 한 줄로 출력한다. 모든 케이스가 실행되어 조건을 만족할 때만 종료 코드 0을 반환하며, 실패한 케이스가 있으면 1을 반환한다. jar가 없거나 1883·48400 포트가 사용 중이거나 브로커나 시뮬레이터가 시작되지 않는 경우처럼 사전 조건이 빠지면(BLOCKED) 2를 반환하고, 도달하지 못한 케이스는 이유와 함께 BLOCKED로 출력한다. 매 실행은 `reports/<run-id>/summary.json`(케이스당 한 항목으로 케이스 ID, 결과, 기대값과 실제값, 입력 해시, 소요 시간 포함)과 `versions.json`(사용한 커밋과 산출물 포함)을 기록하며, 실행을 위해 만든 개인 키는 끝날 때 삭제한다.
 
-`--negative-control`은 Bad 품질에서 usable 응답을 기대하므로 종료 코드 1로 종료해야 한다. 이 실행은 단언이 실패할 수 있음을 보여준다. 통과 여부와 관계없이 실행이 끝나면 시작한 모든 프로세스와 브로커를 중지한다.
+`--negative-control`은 한 케이스가 틀린 결과를 기대하도록 바꾸므로, 게이트는 그 케이스에서 종료 코드 1로 끝나야 한다. 플래그에 값을 주지 않았을 때 기본값인 `bad-quality`는 Bad 품질 상태에서 usable 응답을 기대하고, `unit`은 unit-unknown 매핑에서 usable 응답을 기대하며, `vor-publish`는 게이트가 Vor 자체의 브로커 연결로 메시지 하나를 발행한다. `.github/workflows/vor-gate.yml`은 `--all-signed` 잡에서 셋을 모두 실행해 각자 자기 케이스에서 실패하는지 확인한다. 통과 여부와 상관없이 게이트는 자신이 시작한 모든 프로세스와 브로커를 종료한다.
 
 CI(`.github/workflows/ci.yml`)는 Linux(Python 3.11과 3.13)와 Windows(Python 3.13)에서 단위 테스트와 게이트 스크립트 컴파일 검사(`python -m compileall scripts`)를 실행하며, ASCII 제품명 검사는 Linux에서만 실행한다. 게이트는 실행하지 않으므로 빨간 배지는 컨테이너가 뜨지 않은 문제가 아니라 회귀(regression)를 뜻한다.
 

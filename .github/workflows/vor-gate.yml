@@ -1,7 +1,9 @@
 # The live gate (scripts/vor_gate.py) on Linux: HiveMQ CE, the Bifrost OPC UA sim, a mapping registry published with
 # Bifrost's CLI, Muninn feed --session, and Vor over MCP stdio. It runs by hand with any bifrost and muninn refs, and
 # on PRs that change the gate or its fixture helpers (against their default branches). Two runs: the recipe unsigned
-# and allowed by name, and --all-signed, where Muninn gets no allow flag. versions.txt names the commits that ran.
+# and allowed by name, and --all-signed, where Muninn gets no allow flag. Each run covers V1-02, V2-01 and V2-02 and
+# writes reports/<run-id>/summary.json and versions.json; versions.txt names the commits that ran. The all-signed job
+# also runs the three negative controls, each of which must fail (exit 1) at its own case.
 name: vor gate
 
 on:
@@ -87,6 +89,25 @@ jobs:
           python scripts/vor_gate.py --bifrost ../bifrost --muninn ../muninn $flag 2>&1 | tee ../gate.log
           exit "${PIPESTATUS[0]}"
 
+      - name: Negative controls (each must fail at its own case)
+        if: matrix.mode == 'all-signed'
+        working-directory: vor
+        run: |
+          for pair in bad-quality:gate-ii.bad unit:V1-02.unit vor-publish:V2-02.vor-publish-count; do
+            nc="${pair%%:*}"; want="${pair#*:}"
+            set +e
+            python scripts/vor_gate.py --bifrost ../bifrost --muninn ../muninn --all-signed --negative-control "$nc" \
+              > "../negative-control-$nc.log" 2>&1
+            code=$?
+            set -e
+            grep '^\[GATE\] \(PASS\|FAIL\|BLOCKED\)' "../negative-control-$nc.log" | tail -n 5
+            if [ "$code" != 1 ]; then echo "::error::negative control $nc exited $code, expected 1"; exit 1; fi
+            if ! grep -q "^\[GATE\] FAIL $want " "../negative-control-$nc.log"; then
+              echo "::error::negative control $nc did not fail at $want"; exit 1
+            fi
+            echo "negative control $nc failed at $want as intended"
+          done
+
       - name: Image digest
         if: always()
         run: docker image inspect hivemq/hivemq-ce:latest --format '{{index .RepoDigests 0}}' | tee -a versions.txt || true
@@ -98,3 +119,5 @@ jobs:
           path: |
             versions.txt
             gate.log
+            negative-control-*.log
+            vor/reports/
