@@ -1,6 +1,7 @@
 # Unit tests on Linux and Windows (hash-pinned fixtures must survive both checkouts), plus the ASCII
 # product-name check. scripts/vor_gate.py stands up HiveMQ CE, the Bifrost sim and Muninn, so it is
-# not run here; a red badge should mean a regression, not a container that did not come up. Run it locally.
+# not run here; a red badge should mean a regression, not a container that did not come up. It runs in
+# its own workflow (vor-gate.yml), by hand or on PRs that change the gate.
 name: CI
 
 on:

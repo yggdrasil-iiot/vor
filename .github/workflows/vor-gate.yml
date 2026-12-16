@@ -1,0 +1,100 @@
+# The live gate (scripts/vor_gate.py) on Linux: HiveMQ CE, the Bifrost OPC UA sim, a mapping registry published with
+# Bifrost's CLI, Muninn feed --session, and Vor over MCP stdio. It runs by hand with any bifrost and muninn refs, and
+# on PRs that change the gate or its fixture helpers (against their default branches). Two runs: the recipe unsigned
+# and allowed by name, and --all-signed, where Muninn gets no allow flag. versions.txt names the commits that ran.
+name: vor gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      bifrost_ref:
+        description: bifrost commit, branch or tag
+        required: true
+        default: main
+      muninn_ref:
+        description: muninn commit, branch or tag
+        required: true
+        default: master
+  pull_request:
+    paths:
+      - scripts/vor_gate.py
+      - scripts/make_fixtures.py
+      - tests/helpers.py
+      - docker-compose.yml
+      - .github/workflows/vor-gate.yml
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: vor gate (${{ matrix.mode }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [recipe-allowed-unsigned, all-signed]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: vor
+
+      - uses: actions/checkout@v4
+        with:
+          repository: yggdrasil-iiot/bifrost
+          ref: ${{ inputs.bifrost_ref || 'main' }}
+          path: bifrost
+
+      - uses: actions/checkout@v4
+        with:
+          repository: yggdrasil-iiot/muninn
+          ref: ${{ inputs.muninn_ref || 'master' }}
+          path: muninn
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Build Bifrost (core, sim, gates) and Muninn
+        run: |
+          (cd bifrost && mvn -B -ntp -q -pl core,sim,gates -am install -DskipTests)
+          (cd muninn && mvn -B -ntp -q package -DskipTests)
+
+      - name: Install Vor with the gate extra
+        working-directory: vor
+        run: python -m pip install -e ".[dev,gate]"
+
+      - name: Record versions
+        run: |
+          {
+            echo "vor $(git -C vor rev-parse HEAD)"
+            echo "bifrost $(git -C bifrost rev-parse HEAD)"
+            echo "muninn $(git -C muninn rev-parse HEAD)"
+            echo "mode ${{ matrix.mode }}"
+          } | tee versions.txt
+
+      - name: Gate
+        working-directory: vor
+        run: |
+          flag=""
+          [ "${{ matrix.mode }}" = all-signed ] && flag="--all-signed"
+          python scripts/vor_gate.py --bifrost ../bifrost --muninn ../muninn $flag 2>&1 | tee ../gate.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Image digest
+        if: always()
+        run: docker image inspect hivemq/hivemq-ce:latest --format '{{index .RepoDigests 0}}' | tee -a versions.txt || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vor-gate-${{ matrix.mode }}
+          path: |
+            versions.txt
+            gate.log
