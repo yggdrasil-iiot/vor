@@ -37,9 +37,11 @@ def test_data_outside_a_session_is_not_cached():
 
 
 def test_a_sequence_gap_drops_the_samples_until_the_next_birth():
+    """V2-01: seq 0 -> 1 -> 3 -> 4. From 3 there is no value; a new NBIRTH 0 and data 1 restore the cache."""
     c = cache()
     c.on_message(NBIRTH, payload(0))
     c.on_message(TOPIC, payload(1, metric("Temp", timestamp=1)))
+    assert temp(c).source_timestamp == 1
     c.on_message(TOPIC, payload(3, metric("Temp", timestamp=2)))
     assert temp(c) is None
     c.on_message(TOPIC, payload(4, metric("Temp", timestamp=3)))
@@ -47,6 +49,25 @@ def test_a_sequence_gap_drops_the_samples_until_the_next_birth():
     c.on_message(NBIRTH, payload(0))
     c.on_message(TOPIC, payload(1, metric("Temp", timestamp=4)))
     assert temp(c).source_timestamp == 4
+
+
+def test_a_sequence_gap_on_the_device_path_recovers_at_the_next_birth_sequence():
+    """V2-01 on Muninn's device path: NBIRTH 0, DBIRTH 1, DDATA 2, then a gap; NBIRTH 0, DBIRTH 1 restore it."""
+    c = cache()
+    c.on_message(NBIRTH, payload(0))
+    c.on_message(DBIRTH, payload(1, metric("Temp", 200.0, timestamp=1)))
+    assert temp(c).value == 200.0
+    c.on_message(TOPIC, payload(2, metric("Temp", 201.0, timestamp=2)))
+    assert temp(c).value == 201.0
+    c.on_message(TOPIC, payload(4, metric("Temp", 202.0, timestamp=3)))
+    assert temp(c) is None
+    c.on_message(TOPIC, payload(5, metric("Temp", 203.0, timestamp=4)))
+    assert temp(c) is None
+    c.on_message(NBIRTH, payload(0))
+    c.on_message(DBIRTH, payload(1, metric("Temp", 204.0, timestamp=5)))
+    assert (temp(c).value, temp(c).seq) == (204.0, 1)
+    c.on_message(TOPIC, payload(2, metric("Temp", 205.0, timestamp=6)))
+    assert (temp(c).value, temp(c).seq) == (205.0, 2)
 
 
 def test_sequence_wraps_after_255():
