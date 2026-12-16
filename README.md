@@ -32,7 +32,7 @@ Vor는 Yggdrasil IIoT 프로젝트의 거버넌스 기반 리더(governed reader
 | unit-unknown | 출력 단위가 알려진 UCUM 코드가 아닌 경우. |
 | policy-missing | 매핑에 유효한 temporalPolicy가 없는 경우. |
 | no-sample | 현재 Sparkplug 세션에 바인딩된 메트릭의 샘플이 없는 경우. |
-| sample-unknown | 샘플에 상태 코드나 소스 타임스탬프(또는 정책이 사용하는 타임스탬프)가 없거나, 샘플 타입이 필드의 숫자 타입과 일치하지 않는 경우. |
+| sample-unknown | 샘플에 상태 코드나 소스 타임스탬프(또는 정책이 사용하는 타임스탬프)가 없거나, 샘플 타입이 필드의 숫자 타입과 일치하지 않거나, 샘플이 Muninn Q-wire v1의 명시적 결측(`is_null`)인 경우. 결측은 함께 온 상태 코드가 Bad여도 이 사유로 거부하며, 근거에 수신한 `missing_reason` 원문과 계약 표에 있는 값인지(`missingReasonKnown`)를 담는다. 계약 표에 없는 값도 결측으로 처리한다. |
 | bad-quality | OPC UA 상태 심각도(severity)가 bad인 경우. |
 | uncertain-rejected | 심각도가 uncertain이고 정책이 uncertain 입력을 전파하지 않는 경우. |
 | invalid-value | 샘플 값이 유한하지 않은 부동소수점 수(NaN, +Infinity, -Infinity)인 경우. 근거(evidence)의 valueKind가 어느 값인지 밝힌다. |

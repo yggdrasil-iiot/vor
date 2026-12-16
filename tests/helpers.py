@@ -157,6 +157,8 @@ def _field(number: int, wire: int, value) -> bytes:
 
 def prop(datatype: int, value, slot: str | None = None) -> bytes:
     body = _field(1, 0, datatype)
+    if datatype == 12:  # String: PropertyValue.string_value (field 8)
+        return body + _field(8, 2, value.encode("utf-8"))
     slot = slot or ("int" if datatype in (3, 7) else "long")
     body += _field(3, 0, value & 0xFFFFFFFF) if slot == "int" else _field(4, 0, value)
     return body
@@ -164,11 +166,15 @@ def prop(datatype: int, value, slot: str | None = None) -> bytes:
 
 def metric(name: str, value: float | None = 217.25, *, timestamp: int | None = None, status: int | None = 0,
            server: int | None = None, quality: int | None = 192, datatype: int = 10,
-           status_slot: str = "long") -> bytes:
+           status_slot: str = "long", is_null: bool = False, missing_reason: str | None = None) -> bytes:
+    """A Metric as Eclipse Tahu writes it. `is_null` sets Metric.is_null (field 7) and writes no value."""
     body = _field(1, 2, name.encode())
     if timestamp is not None:
         body += _field(3, 0, timestamp)
     body += _field(4, 0, datatype)
+    if is_null:
+        body += _field(7, 0, 1)
+        value = None
     keys, values = [], []
     if quality is not None:
         keys.append("Quality"), values.append(prop(3, quality))
@@ -176,6 +182,8 @@ def metric(name: str, value: float | None = 217.25, *, timestamp: int | None = N
         keys.append("ua_statuscode"), values.append(prop(7, status, status_slot))
     if server is not None:
         keys.append("ua_server_timestamp"), values.append(prop(8, server))
+    if missing_reason is not None:
+        keys.append("missing_reason"), values.append(prop(12, missing_reason))
     if keys:
         ps = b"".join(_field(1, 2, k.encode()) for k in keys) + b"".join(_field(2, 2, v) for v in values)
         body += _field(9, 2, ps)
