@@ -1,0 +1,148 @@
+# E06 (scripts/e06_quality_gate.py) on Linux: the common quality inputs Q through the twin, Muninn, Vor and Tyr.
+# The other repositories are checked out at full 40-character commit SHAs, given as inputs with defaults, and built
+# here; each product's own tests and jars run as black boxes. The gate job runs all three steps; the three
+# negative-control jobs run the live step with one defect each and must fail (exit 1) at their own case.
+# Each job uploads reports/<run-id>/summary.json, versions.json and the process logs.
+name: e06 quality gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      bifrost_sha:
+        description: bifrost commit (full SHA)
+        required: true
+        default: 4d80b35ee2646fcefead70683a2701385ad069a0
+      muninn_sha:
+        description: muninn commit (full SHA)
+        required: true
+        default: 46f64a830bc5aaaf220221952765bc550ad05d98
+      twin_sha:
+        description: resequence-twin-lab commit (full SHA)
+        required: true
+        default: f495e1dc483c726a3860166f675d6cb998b8a3e1
+      tyr_sha:
+        description: tyr commit (full SHA)
+        required: true
+        default: 75cb31672db2a204c3bc643add9c385860ff7708
+  pull_request:
+    paths:
+      - scripts/e06_quality_gate.py
+      - .github/workflows/e06-quality-gate.yml
+
+permissions:
+  contents: read
+
+env:
+  BIFROST_SHA: ${{ inputs.bifrost_sha || '4d80b35ee2646fcefead70683a2701385ad069a0' }}
+  MUNINN_SHA: ${{ inputs.muninn_sha || '46f64a830bc5aaaf220221952765bc550ad05d98' }}
+  TWIN_SHA: ${{ inputs.twin_sha || 'f495e1dc483c726a3860166f675d6cb998b8a3e1' }}
+  TYR_SHA: ${{ inputs.tyr_sha || '75cb31672db2a204c3bc643add9c385860ff7708' }}
+
+jobs:
+  gate:
+    name: e06 (${{ matrix.run }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - run: gate
+            steps: tests,fixed-t,live
+            control: ''
+            want: ''
+          - run: previous-value
+            steps: live
+            control: previous-value
+            want: live.B.M1-02.missing
+          - run: non-finite
+            steps: live
+            control: non-finite
+            want: live.A.Q10-NaN
+          - run: overlap
+            steps: live
+            control: overlap
+            want: live.B.Q04-Q09.overlap
+    steps:
+      - name: Commits are full SHAs
+        run: |
+          for v in "$BIFROST_SHA" "$MUNINN_SHA" "$TWIN_SHA" "$TYR_SHA"; do
+            [[ "$v" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::not a full 40-character SHA: $v"; exit 1; }
+          done
+
+      - uses: actions/checkout@v4
+        with:
+          path: vor
+
+      - uses: actions/checkout@v4
+        with:
+          repository: yggdrasil-iiot/bifrost
+          ref: ${{ env.BIFROST_SHA }}
+          path: bifrost
+
+      - uses: actions/checkout@v4
+        with:
+          repository: yggdrasil-iiot/muninn
+          ref: ${{ env.MUNINN_SHA }}
+          path: muninn
+
+      - uses: actions/checkout@v4
+        with:
+          repository: yggdrasil-iiot/resequence-twin-lab
+          ref: ${{ env.TWIN_SHA }}
+          path: twin
+
+      - uses: actions/checkout@v4
+        with:
+          repository: yggdrasil-iiot/tyr
+          ref: ${{ env.TYR_SHA }}
+          path: tyr
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+          cache: maven
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Build Bifrost (core, sim, gates), Muninn and the twin
+        run: |
+          (cd bifrost && mvn -B -ntp -q -pl core,sim,gates -am install -DskipTests)
+          (cd muninn && mvn -B -ntp -q package -DskipTests)
+          (cd twin/control && mvn -B -ntp -q package -DskipTests)
+
+      - name: Install Vor with the gate extra, and Tyr's requirements in their own environment
+        run: |
+          python -m pip install -e "vor[dev,gate]"
+          python -m venv tyr-venv
+          tyr-venv/bin/python -m pip install -q -r tyr/requirements-contracts.txt
+
+      - name: Gate
+        id: gate
+        working-directory: vor
+        run: |
+          nc=""
+          [ -n "${{ matrix.control }}" ] && nc="--negative-control ${{ matrix.control }}"
+          set +e
+          python scripts/e06_quality_gate.py --bifrost ../bifrost --muninn ../muninn --twin ../twin --tyr ../tyr \
+            --tyr-python ../tyr-venv/bin/python --steps "${{ matrix.steps }}" $nc 2>&1 | tee ../gate.log
+          code="${PIPESTATUS[0]}"
+          set -e
+          if [ -z "${{ matrix.control }}" ]; then exit "$code"; fi
+          if [ "$code" != 1 ]; then echo "::error::negative control exited $code, expected 1"; exit 1; fi
+          # It must fail at its own case and at no other one.
+          if ! grep -q "^\[GATE\] NEGATIVE CONTROL ${{ matrix.control }}: failed at ${{ matrix.want }} as intended" ../gate.log; then
+            echo "::error::negative control did not fail at ${{ matrix.want }} alone"; exit 1
+          fi
+          echo "negative control ${{ matrix.control }} failed at ${{ matrix.want }} as intended"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e06-${{ matrix.run }}
+          path: |
+            gate.log
+            vor/reports/
