@@ -4,11 +4,19 @@ Stands up HiveMQ CE (docker compose), the Bifrost OPC UA sim, a mapping registry
 fresh keys, Muninn ``feed --session --hierarchy``, and Vor over MCP stdio driven by a real MCP client. An OPC UA client
 reads the sim directly and writes its status-control node.
 
-    python scripts/vor_gate.py [--bifrost ../bifrost] [--muninn ../muninn] [--negative-control]
+    python scripts/vor_gate.py [--bifrost ../bifrost] [--muninn ../muninn] [--negative-control] [--all-signed]
 
 Needs ``<bifrost>/{gates,sim}/target/*.jar`` and ``<muninn>/target/muninn.jar``, Docker, Java 17+, and the ``gate``
 extra (``pip install -e ".[gate]"``). Exit 0 only when every assertion ran and held. ``--negative-control`` expects a
 usable answer under Bad quality, so the gate must fail (exit 1): that run proves the assertions can fail.
+
+By default the recipe Muninn feeds is published unsigned and Muninn is told to allow only that, by name.
+``--all-signed`` publishes the recipe signed instead (a fresh key, its trust anchor and a publish grant) and runs Muninn
+with no allow flag, so every input Muninn reads must carry a valid attestation.
+
+Vor joins after Muninn's birth, so it first answers ``no-sample``; one rebirth, requested by the gate as a separate
+host, must make it usable within three publish periods. A probe subscribed to every topic checks that the only
+messages on the broker are Muninn's births, data and deaths and the gate's own rebirth commands: Vor publishes nothing.
 """
 
 from __future__ import annotations
@@ -23,6 +31,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -38,7 +47,9 @@ TEMP_NODE, TEMP_STATUS = "Line1/Mixer1.Temp", "Sim/Line1/Mixer1.Temp.StatusCode"
 MQTT, GROUP, EDGE = "tcp://localhost:1883", "Bifrost:Line1", "recipe-edge"
 QUESTION, BINDING = "mixer1-temp", "vor-binding-mixer1-temp"
 BAD = 0x80020000  # BadInternalError
-EXPECTED_ASSERTIONS = 9
+SESSION_MS = 1000  # Muninn's publish period
+REBIRTH_WITHIN_MS = 3 * SESSION_MS
+EXPECTED_ASSERTIONS = 12
 
 
 class GateFailure(Exception):
@@ -89,8 +100,8 @@ def run(*cmd: str, **kw) -> subprocess.CompletedProcess:
 class Stack:
     """The live components; every process and the broker are stopped on exit, pass or fail."""
 
-    def __init__(self, bifrost: Path, muninn: Path, work: Path):
-        self.work, self.procs = work, []
+    def __init__(self, bifrost: Path, muninn: Path, work: Path, all_signed: bool = False):
+        self.work, self.procs, self.all_signed, self.rebirths = work, [], all_signed, 0
         self.gates_jar = bifrost / "gates" / "target" / "bifrost-gates.jar"
         self.sim_jar = bifrost / "sim" / "target" / "bifrost-sim.jar"
         self.muninn_jar = muninn / "target" / "muninn.jar"
@@ -136,8 +147,22 @@ class Stack:
             r = run("git", "-c", "user.email=gate@local", "-c", "user.name=gate", "-C", str(src), *cmd)
             if r.returncode != 0:
                 raise GateFailure(f"git {cmd[0]}: {r.stderr}")
+        signer = []
+        if self.all_signed:
+            keys = self.work / "recipe-keys"
+            r = run("java", "-jar", str(self.gates_jar), "identity", "keygen", "alice", "--out", str(keys))
+            if r.returncode != 0:
+                raise GateFailure(f"identity keygen failed: {r.stdout}{r.stderr}")
+            (reg / "identity").mkdir(parents=True)
+            # keygen prints the key's authorized-keys.jsonl line
+            (reg / "identity" / "authorized-keys.jsonl").write_text(r.stdout.splitlines()[0] + "\n", newline="\n")
+            grant = {"id": "publish-recipe", "principal": "alice", "action": "publish",
+                     "target": "recipe-publication", "kind": "recipe-setpoints", "ref": "Line1-Mixer"}
+            (reg / "identity" / "activation-policy.json").write_text(
+                json.dumps({"version": "1", "default": "deny", "rules": [grant]}), newline="\n")
+            signer = ["--by", "alice", "--by-key", str(keys / "alice.key")]
         r = run("java", "-jar", str(self.gates_jar), "provenance", "publish", str(reg), str(src), self.recipe.name,
-                "Line1-Mixer", "1.0.0")
+                "Line1-Mixer", "1.0.0", *signer)
         if r.returncode != 0:
             raise GateFailure(f"provenance publish failed: {r.stdout}{r.stderr}")
         return reg
@@ -145,16 +170,18 @@ class Stack:
     def feed(self, recipes: Path, mappings: Path) -> Path:
         log = self.start("muninn", "java", "-jar", str(self.muninn_jar), "feed", str(recipes), "Line1-Mixer", "1.0.0",
                          ENDPOINT, NS_URI, "Line1/Mixer1", MQTT, GROUP, EDGE,
-                         "--hierarchy", str(mappings), "line1", "mixer1", "--session", "1000",
-                         # The recipe registry is published unsigned; the mapping release is signed, so Muninn is
-                         # told to require its attestations and to allow only the unsigned recipe, by name.
-                         "--require-attestation", "--allow-unsigned-recipe")
+                         "--hierarchy", str(mappings), "line1", "mixer1", "--session", str(SESSION_MS),
+                         # By default the recipe registry is published unsigned and the mapping release signed, so
+                         # Muninn is told to require attestations and to allow only the unsigned recipe, by name.
+                         # --all-signed signs the recipe too and passes no allow flag.
+                         *(() if self.all_signed else ("--require-attestation", "--allow-unsigned-recipe")))
         wait_for("the Muninn session", lambda: log_has(log, "session up"), 60)
         if not log_has(log, " attested; head version "):
             raise GateFailure(f"Muninn did not report the hierarchy's approval and head attestations ({log})")
         return log
 
     def rebirth(self) -> None:
+        self.rebirths += 1
         r = run("java", "-jar", str(self.muninn_jar), "host", MQTT, "rebirth", GROUP, EDGE)
         if r.returncode != 0:
             raise GateFailure(f"rebirth request failed: {r.stdout}{r.stderr}")
@@ -198,6 +225,43 @@ class Opc:
         await self.status.write_value(ua.DataValue(ua.Variant(code, ua.VariantType.UInt32)))
 
 
+class Probe:
+    """Subscribes to every topic and sorts what it sees: Muninn's own messages, rebirth commands, anything else."""
+
+    MUNINN = ("NBIRTH", "NDATA", "NDEATH", "DBIRTH", "DDATA", "DDEATH")
+
+    def __init__(self):
+        import paho.mqtt.client as mqtt
+        self.muninn, self.ncmd, self.other = 0, 0, []
+        self.ready = threading.Event()
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="vor-gate-probe", clean_session=True)
+        self.client.on_connect = lambda c, *_: c.subscribe("#", qos=1)
+        self.client.on_subscribe = lambda *_: self.ready.set()
+        self.client.on_message = self._on_message
+
+    def _on_message(self, _c, _u, msg) -> None:
+        parts = msg.topic.split("/")
+        if len(parts) >= 4 and parts[0] == "spBv1.0" and parts[1] == GROUP and parts[3] == EDGE:
+            if parts[2] in self.MUNINN:
+                self.muninn += 1
+                return
+            if parts[2] == "NCMD":
+                self.ncmd += 1
+                return
+        self.other.append(msg.topic)
+
+    def __enter__(self):
+        self.client.connect("localhost", 1883)
+        self.client.loop_start()
+        if not self.ready.wait(15):
+            raise GateFailure("the topic probe did not subscribe")
+        return self
+
+    def __exit__(self, *_):
+        self.client.loop_stop()
+        self.client.disconnect()
+
+
 class VorClient:
     def __init__(self, session):
         self.session = session
@@ -206,7 +270,7 @@ class VorClient:
         r = await self.session.call_tool("read_governed", {"question_id": QUESTION})
         return json.loads(r.content[0].text)
 
-    async def until(self, gate: Gate, outcome: str, timeout: float, between=None) -> dict:
+    async def until(self, gate: Gate, outcome: str, timeout: float, between=None, poll: float = 0.5) -> dict:
         """Poll read_governed until it gives `outcome`; `between` runs every few polls (e.g. a rebirth request)."""
         deadline, n, out = time.monotonic() + timeout, 0, None
         while time.monotonic() < deadline:
@@ -216,7 +280,7 @@ class VorClient:
             n += 1
             if between and n % 6 == 1:
                 between()
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(poll)
         return out
 
 
@@ -289,9 +353,18 @@ async def drive(stack: Stack, cfg: Path, mappings: Path, pub: Publisher, gate: G
         tools = [t.name for t in (await session.list_tools()).tools]
         gate.check(f"MCP lists exactly read_governed ({tools})", tools == ["read_governed"], tools)
         vor = VorClient(session)
-        # Vor joined after the edge node's birth, so it has no sample until a rebirth, which it never requests itself.
-        out = await vor.until(gate, "usable", 45, between=stack.rebirth)
-        gate.check(f"Vor answers usable after a rebirth ({gate.outcome(out)})", gate.outcome(out) == "usable", out)
+        # V2-02. Vor joined after the edge node's birth, so it has no sample until a rebirth, which it never requests
+        # itself. Its MQTT subscription is not observable from here, so the gate waits a few seconds before asking.
+        out = await vor.read()
+        gate.check(f"Vor answers no-sample before any rebirth ({gate.outcome(out)})", gate.outcome(out) == "no-sample", out)
+        await asyncio.sleep(3)
+        stack.rebirth()
+        asked = time.monotonic()
+        out = await vor.until(gate, "usable", 15, poll=0.1)
+        took_ms = int((time.monotonic() - asked) * 1000)
+        gate.check(f"Vor answers usable {took_ms} ms after one rebirth request (limit {REBIRTH_WITHIN_MS} ms, three "
+                   f"publish periods; {gate.outcome(out)})",
+                   gate.outcome(out) == "usable" and took_ms <= REBIRTH_WITHIN_MS, out)
         async with Opc() as opc:
             await side_by_side(gate, vor, opc)
             await refusal(gate, vor, opc, stack, mappings, pub)
@@ -302,12 +375,13 @@ def main() -> int:
     ap.add_argument("--bifrost", type=Path, default=ROOT.parent / "bifrost")
     ap.add_argument("--muninn", type=Path, default=ROOT.parent / "muninn")
     ap.add_argument("--negative-control", action="store_true")
+    ap.add_argument("--all-signed", action="store_true")
     a = ap.parse_args()
     gate = Gate(a.negative_control)
     work = Path(tempfile.mkdtemp(prefix="vor-gate-"))
     stack = None
     try:
-        stack = Stack(a.bifrost.resolve(), a.muninn.resolve(), work)
+        stack = Stack(a.bifrost.resolve(), a.muninn.resolve(), work, a.all_signed)
         print(f"[GATE] work dir {work}", flush=True)
         stack.broker()
         stack.sim()
@@ -320,8 +394,20 @@ def main() -> int:
                                    "mqtt": MQTT, "questions": {QUESTION: {
                                        "stream": "line1", "binding": BINDING,
                                        "description": "Mixer1 process temperature in Cel"}}}), encoding="utf-8")
-        stack.feed(recipes, registry / "mappings")
-        asyncio.run(drive(stack, cfg, registry / "mappings", pub, gate))
+        with Probe() as probe:
+            log = stack.feed(recipes, registry / "mappings")
+            if a.all_signed:
+                gate.check("Muninn fed a signed recipe with no allow flag",
+                           log_has(log, "Line1-Mixer@1.0.0 attested by alice"), str(log))
+            else:
+                gate.check("Muninn fed the unsigned recipe allowed by name",
+                           log_has(log, "Line1-Mixer@1.0.0 is unsigned"), str(log))
+            asyncio.run(drive(stack, cfg, registry / "mappings", pub, gate))
+            time.sleep(1)
+            gate.check(f"broker traffic is Muninn's ({probe.muninn} messages) and the gate's rebirth commands "
+                       f"({probe.ncmd} of {stack.rebirths}); Vor published nothing (other topics: {probe.other[:5]})",
+                       probe.muninn > 0 and probe.ncmd == stack.rebirths and not probe.other,
+                       {"other": probe.other[:20]})
         if gate.assertions != EXPECTED_ASSERTIONS:
             raise GateFailure(f"{gate.assertions} assertions ran, expected {EXPECTED_ASSERTIONS}")
     except Exception as e:
