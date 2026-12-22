@@ -28,6 +28,7 @@ on:
     paths:
       - scripts/e06_quality_gate.py
       - .github/workflows/e06-quality-gate.yml
+      - pyproject.toml
 
 permissions:
   contents: read

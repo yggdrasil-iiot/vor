@@ -24,6 +24,7 @@ on:
       - tests/helpers.py
       - docker-compose.yml
       - .github/workflows/vor-gate.yml
+      - pyproject.toml
 
 permissions:
   contents: read
