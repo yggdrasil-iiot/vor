@@ -16,7 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.2"]
-gate = ["asyncua>=1.1"]
+gate = ["asyncua>=1.1,<3"]
 
 [project.scripts]
 vor = "vor.server:main"
