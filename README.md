@@ -236,6 +236,19 @@ python scripts/injection_gate.py
 python scripts/injection_gate.py --negative-control
 ```
 
+`scripts/e06_quality_gate.py`는 공통 품질 입력(Q 케이스)을 트윈(resequence-twin-lab), Muninn, Vor, Tyr에 넣어 최종 사용 가능 여부와 사유 코드를 비교하는 E06 품질 게이트다. Vor가 게이트를 소유하며, 다른 제품은 자체 테스트, jar, HTTP API, 데이터 파일만 쓰는 블랙박스로 실행한다.
+
+- `tests`: 고정 UTC 시각 T에서 각 제품의 자체 테스트를 실행한다. 제품의 `Q01`이 통과해야 그다음 케이스를 인정한다.
+- `fixed-t`: Tyr의 `fixtures/ty01/q-cases.json`에 있는 입력 21건을 Muninn이 보내는 Sparkplug B 메트릭(누락된 측정값은 Q-wire v1)으로 인코딩해 시각 T에서 Vor 자체 리더로 읽는다. Vor의 사유 코드와 Vor, Tyr, 트윈의 사용 가능 여부가 일치해야 한다.
+- `live`: HiveMQ CE, Muninn `feed --session`, MCP stdio로 연결한 Vor, 트윈(`GET /api/drift`)이 하나의 OPC UA 소스를 읽는다. Phase A는 Bifrost sim을 쓰고, Phase B는 Bifrost sim이 `null` 쓰기를 거부하므로 누락된 측정값에 게이트 소유 OPC UA 서버를 쓴다.
+
+각 케이스는 `[GATE] PASS|FAIL|BLOCKED <caseId>` 한 줄을 출력하며, 모든 케이스가 실행되고 조건이 성립할 때만 0, 실패하면 1, 사전 조건이 빠져 `BLOCKED`가 되면 2로 종료하고 실행마다 `reports/<run-id>/summary.json`과 `versions.json`을 쓴다. 기본으로 형제 디렉터리의 체크아웃을 찾고 `--bifrost`, `--muninn`, `--twin`, `--tyr`로 경로를 바꿀 수 있으며, 빌드된 jar, Maven, Java 21, Docker, `gate` extra가 필요하다. `--negative-control`에는 `previous-value`, `non-finite`, `overlap`을 넘기며 각 옵션은 대상 케이스에서 게이트를 종료 코드 1로 실패시켜야 하고, `.github/workflows/e06-quality-gate.yml`은 게이트를 바꾸는 PR과 고정 커밋 수동 실행에서 게이트와 `--negative-control` 3종을 함께 실행한다.
+
+```sh
+python scripts/e06_quality_gate.py
+python scripts/e06_quality_gate.py --negative-control previous-value
+```
+
 ## 설계
 
 설계 명세는 docs/superpowers/specs/2026-11-01-vor-m1-governed-read-design.md에 있다. M2 설계 명세는 `docs/superpowers/specs/2026-11-02-vor-m2-governed-write-design.md`에 있다.
