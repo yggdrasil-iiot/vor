@@ -166,12 +166,18 @@ def prop(datatype: int, value, slot: str | None = None) -> bytes:
 
 def metric(name: str, value: float | None = 217.25, *, timestamp: int | None = None, status: int | None = 0,
            server: int | None = None, quality: int | None = 192, datatype: int = 10,
-           status_slot: str = "long", is_null: bool = False, missing_reason: str | None = None) -> bytes:
-    """A Metric as Eclipse Tahu writes it. `is_null` sets Metric.is_null (field 7) and writes no value."""
+           status_slot: str = "long", is_null: bool = False, missing_reason: str | None = None,
+           historical: bool = False, sample_stream: str | None = None, sample_seq: int | None = None,
+           definition_sha256: str | None = None, sampled_at: int | None = None, seq_type: int = 4) -> bytes:
+    """A Metric as Eclipse Tahu writes it. `is_null` sets Metric.is_null (field 7) and writes no value; `historical`
+    sets Metric.is_historical (field 5); `sample_stream` to
+    `sampled_at` are the Q-wire v2 properties, and `seq_type` the datatype `sample_seq` claims."""
     body = _field(1, 2, name.encode())
     if timestamp is not None:
         body += _field(3, 0, timestamp)
     body += _field(4, 0, datatype)
+    if historical:
+        body += _field(5, 0, 1)
     if is_null:
         body += _field(7, 0, 1)
         value = None
@@ -184,12 +190,22 @@ def metric(name: str, value: float | None = 217.25, *, timestamp: int | None = N
         keys.append("ua_server_timestamp"), values.append(prop(8, server))
     if missing_reason is not None:
         keys.append("missing_reason"), values.append(prop(12, missing_reason))
+    if sample_stream is not None:
+        keys.append("sample_stream"), values.append(prop(12, sample_stream))
+    if sample_seq is not None:
+        keys.append("sample_seq"), values.append(prop(seq_type, sample_seq & (2**64 - 1)))
+    if sampled_at is not None:
+        keys.append("sampled_at"), values.append(prop(8, sampled_at))
+    if definition_sha256 is not None:
+        keys.append("definition_sha256"), values.append(prop(12, definition_sha256))
     if keys:
         ps = b"".join(_field(1, 2, k.encode()) for k in keys) + b"".join(_field(2, 2, v) for v in values)
         body += _field(9, 2, ps)
     if value is not None:
         if datatype == 10:
             body += _field(13, 1, struct.pack("<d", value))
+        elif datatype == 4:
+            body += _field(11, 0, value)
         elif datatype == 12:
             body += _field(15, 2, str(value).encode())
         elif datatype == 11:
