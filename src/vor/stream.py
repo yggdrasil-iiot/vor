@@ -13,10 +13,17 @@ reading. It replaces the cached sample of its key at once, so the previous value
 sample keeps whatever status and timestamps came with it plus the raw `missing_reason` string. A key absent from a
 data message is no new reading: its cached sample stays as it was, previous timestamps included, and ages out
 under the policy like any other sample. Missing readings are counted by their raw reason.
+
+Q-wire v2 (draft, Muninn's q-wire-v2.md): a DDATA may carry a sample number, and may be the replay of an earlier
+sample (is_historical). A replayed message, and one whose v2 fields are malformed, still takes its place in the seq
+check but is never cached, so it neither replaces, clears nor refreshes a current value (W22, W24). An NDEATH that
+names another bdSeq than the open session is the late Will of an earlier connection and ends nothing, unless Vor
+itself was disconnected since that session's birth: it may then have missed a newer birth, and any NDEATH ends it.
 """
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -27,6 +34,11 @@ from . import sparkplug
 NAMESPACE = "spBv1.0"
 QUALITY, UA_STATUSCODE, UA_SERVER_TIMESTAMP = "Quality", "ua_statuscode", "ua_server_timestamp"
 MISSING_REASON = "missing_reason"
+BD_SEQ = "bdSeq"
+SAMPLE_STREAM, SAMPLE_SEQ, DEFINITION_SHA256 = "sample_stream", "sample_seq", "definition_sha256"
+SAMPLED_AT = "sampled_at"
+MAX_SAMPLE_SEQ = 2**53 - 1
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # The missing-reasons table of Q-wire v1. Any other value is still a missing reading (fail closed).
 MISSING_REASONS = ("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch")
 
@@ -54,11 +66,34 @@ def _missing_reason(props: dict) -> str | None:
     return raw if raw is None or isinstance(raw, str) else repr(raw)
 
 
+def _birth_metric(payload: sparkplug.Payload, name: str):
+    return next((m.value for m in payload.metrics if m.name == name), None)
+
+
+def _is_current(payload: sparkplug.Payload) -> bool:
+    """Whether the metrics of a DDATA are current values: a v1 message, or a well-formed live v2 message (W22)."""
+    metrics = payload.metrics
+    fields = (SAMPLE_STREAM, SAMPLE_SEQ, DEFINITION_SHA256, SAMPLED_AT)
+    if not any(m.is_historical or any(f in m.properties for f in fields) for m in metrics):
+        return True
+    if any(m.is_historical for m in metrics):
+        return False
+    first = metrics[0].properties
+    stream, number = first.get(SAMPLE_STREAM), first.get(SAMPLE_SEQ)
+    return (isinstance(stream, str) and _UUID.fullmatch(stream) is not None
+            and isinstance(number, int) and 0 <= number <= MAX_SAMPLE_SEQ
+            and all(m.property_types.get(SAMPLE_STREAM) == sparkplug.STRING
+                    and m.property_types.get(SAMPLE_SEQ) == sparkplug.INT64 for m in metrics)
+            and all(m.properties.get(SAMPLE_STREAM) == stream and m.properties.get(SAMPLE_SEQ) == number
+                    for m in metrics))
+
+
 class SampleCache:
     def __init__(self, clock_ms=lambda: time.time_ns() // 1_000_000):
         self._clock_ms = clock_ms
         self._lock = threading.Lock()
         self._next_seq: dict[tuple[str, str], int] = {}
+        self._bd_seq: dict[tuple[str, str], object] = {}
         self._samples: dict[tuple[str, str, str | None, str], Sample] = {}
         self._missing_counts: dict[str | None, int] = {}
 
@@ -83,6 +118,11 @@ class SampleCache:
                     if k[0] == group and k[1] == edge and (device is None or k[2] == device)]:
             del self._samples[key]
 
+    def connected(self) -> None:
+        """A new broker connection: births may have been missed, so no NDEATH can be told apart as a late one."""
+        with self._lock:
+            self._bd_seq.clear()
+
     def on_message(self, topic: str, data: bytes) -> None:
         received_at = self._clock_ms()
         parts = topic.split("/")
@@ -100,11 +140,15 @@ class SampleCache:
         node = (group, edge)
         with self._lock:
             if kind == "NDEATH":
+                born, died = self._bd_seq.get(node), _birth_metric(payload, BD_SEQ)
+                if node in self._next_seq and born is not None and died is not None and died != born:
+                    return
                 self._next_seq.pop(node, None)
                 self._drop(group, edge)
                 return
             if kind == "NBIRTH":
                 self._drop(group, edge)
+                self._bd_seq[node] = _birth_metric(payload, BD_SEQ)
                 if payload.seq == 0:
                     self._next_seq[node] = 1
                 else:
@@ -122,6 +166,8 @@ class SampleCache:
             self._next_seq[node] = (expected + 1) % 256
             if kind == "DDEATH":
                 self._drop(group, edge, device)
+                return
+            if kind == "DDATA" and not _is_current(payload):
                 return
             for m in payload.metrics:
                 if m.name is None:
@@ -157,6 +203,7 @@ class MqttFeed:
 
     def _on_connect(self, client, _userdata, _flags, reason_code, _properties):
         if not reason_code.is_failure:
+            self.cache.connected()
             client.subscribe(f"{NAMESPACE}/#", qos=1)
 
     def start(self) -> None:

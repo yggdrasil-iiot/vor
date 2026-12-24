@@ -104,8 +104,10 @@ class Metric:
     timestamp: int | None = None
     datatype: int | None = None
     is_null: bool = False
+    is_historical: bool = False
     value: object = None
     properties: dict = field(default_factory=dict)
+    property_types: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -115,7 +117,8 @@ class Payload:
     metrics: list[Metric] = field(default_factory=list)
 
 
-def _property_set(buf: bytes) -> dict:
+def _property_set(buf: bytes) -> tuple[dict, dict]:
+    """The values and the datatypes of a property set, by key."""
     keys, values = [], []
     for number, wire, v in _fields(buf):
         if number == 1 and wire == 2:
@@ -124,7 +127,7 @@ def _property_set(buf: bytes) -> dict:
             values.append(_property_value(v))
     if len(keys) != len(values):
         raise DecodeError("property keys and values differ in count")
-    return dict(zip(keys, values))
+    return ({k: v for k, (_, v) in zip(keys, values)}, {k: t for k, (t, _) in zip(keys, values)})
 
 
 def _property_value(buf: bytes):
@@ -146,7 +149,7 @@ def _property_value(buf: bytes):
             slots["bool"] = bool(v)
         elif number == 8 and wire == 2:
             slots["string"] = v.decode("utf-8")
-    return None if is_null or datatype is None else _scalar(datatype, slots)
+    return datatype, None if is_null or datatype is None else _scalar(datatype, slots)
 
 
 def _metric(buf: bytes) -> Metric:
@@ -160,10 +163,12 @@ def _metric(buf: bytes) -> Metric:
             m.timestamp = v
         elif number == 4 and wire == 0:
             m.datatype = v
+        elif number == 5 and wire == 0:
+            m.is_historical = bool(v)
         elif number == 7 and wire == 0:
             m.is_null = bool(v)
         elif number == 9 and wire == 2:
-            m.properties = _property_set(v)
+            m.properties, m.property_types = _property_set(v)
         elif number == 10 and wire == 0:
             slots["int"] = v
         elif number == 11 and wire == 0:
