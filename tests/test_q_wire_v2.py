@@ -1,11 +1,14 @@
-"""Muninn's Q-wire v2 draft on Vor's side: sample numbers, replayed samples (W22, W24) and the late Will of an earlier
+"""Muninn's Q-wire v2 (docs/contracts/upstream/q-wire-v2.md) on Vor's side: sample numbers, replayed
+samples (W22, W24) and the late Will of an earlier
 connection. The payloads are built here from the contract text; no code is shared with Muninn."""
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
-from helpers import DEVICE, TOPIC, metric, payload
+from helpers import DEVICE, TOPIC, _field, metric, payload
 from vor import sparkplug
 from vor.stream import SampleCache
 
@@ -57,6 +60,18 @@ def test_a_replayed_message_changes_nothing_but_counts_in_the_sequence(cache, ol
     assert temp(cache).value == 201.0
 
 
+def test_a_replay_is_recorded_as_refused_only_when_it_names_another_definition():
+    definition = b'{"members":[]}'
+    c = SampleCache()
+    c.on_message(NBIRTH, payload(0, _field(1, 2, b"governed_definition") + _field(4, 0, 17) + _field(16, 2, definition)))
+    c.on_message(TOPIC, payload(1, replay(150.0, 4, definition_sha256=hashlib.sha256(definition).hexdigest())))
+    assert c.unused_messages() == {}
+    c.on_message(TOPIC, payload(2, replay(150.0, 4)))
+    c.on_message(TOPIC, payload(3, replay(150.0, 4, definition_sha256=None)))
+    assert [(r.verdict, n) for r, n in c.unused_messages().items()] == [("malformed", 2)]
+    assert temp(c) is None
+
+
 def test_a_gap_seen_at_a_replayed_message_still_ends_the_session(cache):
     cache.on_message(TOPIC, payload(3, replay(150.0, 4)))
     assert temp(cache) is None
@@ -78,6 +93,7 @@ def test_a_malformed_v2_message_gives_no_value_but_counts_in_the_sequence(cache,
     before = temp(cache)
     cache.on_message(TOPIC, payload(2, *metrics))
     assert temp(cache) == before and cache.get(GROUP, EDGE, DEVICE, "Rpm") is None
+    assert [(r.verdict, n) for r, n in cache.unused_messages().items()] == [("malformed", 1)]
     cache.on_message(TOPIC, payload(3, live(201.0, 12)))
     assert temp(cache).value == 201.0
 
