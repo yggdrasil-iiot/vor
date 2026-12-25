@@ -14,33 +14,36 @@ sample keeps whatever status and timestamps came with it plus the raw `missing_r
 data message is no new reading: its cached sample stays as it was, previous timestamps included, and ages out
 under the policy like any other sample. Missing readings are counted by their raw reason.
 
-Q-wire v2 (draft, Muninn's q-wire-v2.md): a DDATA may carry a sample number, and may be the replay of an earlier
+Q-wire v2 (docs/contracts/upstream/q-wire-v2.md): a DDATA may carry a sample number, and may be the replay of an earlier
 sample (is_historical). A replayed message, and one whose v2 fields are malformed, still takes its place in the seq
 check but is never cached, so it neither replaces, clears nor refreshes a current value (W22, W24). An NDEATH that
 names another bdSeq than the open session is the late Will of an earlier connection and ends nothing, unless Vor
 itself was disconnected since that session's birth: it may then have missed a newer birth, and any NDEATH ends it.
+
+Q-wire event v2 (draft, docs/contracts/upstream/q-wire-event-v2.md): a device whose DBIRTH carries `record_kind` sends
+joining results, which are events and never current values. Nothing of such a device is cached, its DBIRTH included,
+until a later birth says otherwise; its messages only take their place in the seq check (E19). A malformed message,
+and one of a kind this reader does not know, is counted in `unused_messages` and logged the first time.
 """
 
 from __future__ import annotations
 
-import re
+import logging
 import threading
 import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
-from . import sparkplug
+from . import qwire, sparkplug
 
 NAMESPACE = "spBv1.0"
 QUALITY, UA_STATUSCODE, UA_SERVER_TIMESTAMP = "Quality", "ua_statuscode", "ua_server_timestamp"
 MISSING_REASON = "missing_reason"
-BD_SEQ = "bdSeq"
-SAMPLE_STREAM, SAMPLE_SEQ, DEFINITION_SHA256 = "sample_stream", "sample_seq", "definition_sha256"
-SAMPLED_AT = "sampled_at"
-MAX_SAMPLE_SEQ = 2**53 - 1
-_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+BD_SEQ, GOVERNED_DEFINITION = "bdSeq", "governed_definition"
 # The missing-reasons table of Q-wire v1. Any other value is still a missing reading (fail closed).
 MISSING_REASONS = ("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch")
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -61,6 +64,16 @@ class Sample:
     missing_reason: str | None = None
 
 
+@dataclass(frozen=True)
+class UnusedMessage:
+    """The device whose DDATA was not used, the verdict (malformed or not-understood) and what was wrong."""
+    group: str
+    edge: str
+    device: str | None
+    verdict: str
+    reason: str
+
+
 def _missing_reason(props: dict) -> str | None:
     raw = props.get(MISSING_REASON)
     return raw if raw is None or isinstance(raw, str) else repr(raw)
@@ -68,24 +81,6 @@ def _missing_reason(props: dict) -> str | None:
 
 def _birth_metric(payload: sparkplug.Payload, name: str):
     return next((m.value for m in payload.metrics if m.name == name), None)
-
-
-def _is_current(payload: sparkplug.Payload) -> bool:
-    """Whether the metrics of a DDATA are current values: a v1 message, or a well-formed live v2 message (W22)."""
-    metrics = payload.metrics
-    fields = (SAMPLE_STREAM, SAMPLE_SEQ, DEFINITION_SHA256, SAMPLED_AT)
-    if not any(m.is_historical or any(f in m.properties for f in fields) for m in metrics):
-        return True
-    if any(m.is_historical for m in metrics):
-        return False
-    first = metrics[0].properties
-    stream, number = first.get(SAMPLE_STREAM), first.get(SAMPLE_SEQ)
-    return (isinstance(stream, str) and _UUID.fullmatch(stream) is not None
-            and isinstance(number, int) and 0 <= number <= MAX_SAMPLE_SEQ
-            and all(m.property_types.get(SAMPLE_STREAM) == sparkplug.STRING
-                    and m.property_types.get(SAMPLE_SEQ) == sparkplug.INT64 for m in metrics)
-            and all(m.properties.get(SAMPLE_STREAM) == stream and m.properties.get(SAMPLE_SEQ) == number
-                    for m in metrics))
 
 
 class SampleCache:
@@ -96,6 +91,20 @@ class SampleCache:
         self._bd_seq: dict[tuple[str, str], object] = {}
         self._samples: dict[tuple[str, str, str | None, str], Sample] = {}
         self._missing_counts: dict[str | None, int] = {}
+        self._definitions: dict[tuple[str, str], qwire.Definition | None] = {}
+        self._joining: dict[tuple[str, str], set[str | None]] = {}
+        self._unused: dict[UnusedMessage, int] = {}
+
+    def unused_messages(self) -> dict[UnusedMessage, int]:
+        """DDATA messages that broke Q-wire or were not understood since start, with how often each kind arrived."""
+        with self._lock:
+            return dict(self._unused)
+
+    def _record_unused(self, group: str, edge: str, device: str | None, why: qwire.Unused) -> None:
+        key = UnusedMessage(group, edge, device, why.verdict, why.reason)
+        self._unused[key] = self._unused.get(key, 0) + 1
+        if self._unused[key] == 1:
+            log.warning("%s DDATA of %r/%r/%r not used: %s", why.verdict, group, edge, device, why.reason)
 
     def missing_counts(self) -> dict[str | None, int]:
         """Missing readings cached since start, by raw missing_reason (None: the metric carried no reason)."""
@@ -149,6 +158,8 @@ class SampleCache:
             if kind == "NBIRTH":
                 self._drop(group, edge)
                 self._bd_seq[node] = _birth_metric(payload, BD_SEQ)
+                self._definitions[node] = qwire.definition(_birth_metric(payload, GOVERNED_DEFINITION))
+                self._joining[node] = set()
                 if payload.seq == 0:
                     self._next_seq[node] = 1
                 else:
@@ -167,8 +178,19 @@ class SampleCache:
             if kind == "DDEATH":
                 self._drop(group, edge, device)
                 return
-            if kind == "DDATA" and not _is_current(payload):
-                return
+            joining = self._joining[node]
+            if any(qwire.RECORD_KIND in m.properties for m in payload.metrics):
+                joining.add(device)
+                self._drop(group, edge, device)
+            elif kind == "DBIRTH":
+                joining.discard(device)
+            if device in joining or (kind == "DDATA" and qwire.is_v2(payload.metrics)):
+                judge = qwire.joining if device in joining else qwire.numbered
+                why = judge(payload.metrics, self._definitions[node]) if kind == "DDATA" else None
+                if why:
+                    self._record_unused(group, edge, device, why)
+                if why or device in joining or payload.metrics[0].is_historical:
+                    return
             for m in payload.metrics:
                 if m.name is None:
                     continue
