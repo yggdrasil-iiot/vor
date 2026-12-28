@@ -21,16 +21,16 @@
       "name": "q-wire-event-v2",
       "producer": "yggdrasil-iiot/muninn",
       "path": "docs/contracts/q-wire-event-v2.md",
-      "commit": "216a308d3c0e9f3dfff3d32ad125ee827ca3eaaf",
-      "sha256": "da6d3d4794f5d618965f6526efeddd1cfc90ee5f80108da4a89a02598f109700",
+      "commit": "84cdd89f7fac50980f3770ef0d924c1acfec8fa2",
+      "sha256": "46d20c937fa487e381925d21a30b4e705e3919650b8b851341d98e48af8503ed",
       "copy": "docs/contracts/upstream/q-wire-event-v2.md"
     },
     {
       "name": "q-wire-event-v2-cases",
       "producer": "yggdrasil-iiot/muninn",
       "path": "docs/contracts/q-wire-event-v2-cases.json",
-      "commit": "216a308d3c0e9f3dfff3d32ad125ee827ca3eaaf",
-      "sha256": "046a4157d230ee73ce75528731c78a9a05920a32cd17b63cacd7fb1b70dd899f",
+      "commit": "84cdd89f7fac50980f3770ef0d924c1acfec8fa2",
+      "sha256": "fd8443918862542ae3ab322f7fd1d0e0bfb3ba7d4cda6f46ef0b5957ded530d2",
       "copy": "docs/contracts/upstream/q-wire-event-v2-cases.json"
     }
   ]
