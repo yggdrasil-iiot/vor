@@ -153,7 +153,7 @@ def _property_value(buf: bytes):
 
 
 def _metric(buf: bytes) -> Metric:
-    m, slots = Metric(), {}
+    m, slots, has_properties = Metric(), {}, False
     for number, wire, v in _fields(buf):
         if number == 1 and wire == 2:
             m.name = v.decode("utf-8")
@@ -168,7 +168,10 @@ def _metric(buf: bytes) -> Metric:
         elif number == 7 and wire == 0:
             m.is_null = bool(v)
         elif number == 9 and wire == 2:
+            if has_properties:   # taking the last set would lose a status or a missing_reason in the first
+                raise DecodeError("a metric with two property sets")
             m.properties, m.property_types = _property_set(v)
+            has_properties = True
         elif number == 10 and wire == 0:
             slots["int"] = v
         elif number == 11 and wire == 0:
