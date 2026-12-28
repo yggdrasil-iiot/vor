@@ -1,7 +1,7 @@
 {
   "contract": "q-wire-event-v2.md",
   "contract_version": 2,
-  "contract_sha256": "da6d3d4794f5d618965f6526efeddd1cfc90ee5f80108da4a89a02598f109700",
+  "contract_sha256": "46d20c937fa487e381925d21a30b4e705e3919650b8b851341d98e48af8503ed",
   "test_data_only": true,
   "governed_definition": "{\"templateRef\":\"Test-JoiningResult\",\"version\":\"1.0.0\",\"members\":[{\"name\":\"ResultId\",\"type\":\"String\",\"semanticId\":\"urn:muninn:test:JoiningResult/ResultId\",\"range\":null},{\"name\":\"SequenceNumber\",\"type\":\"String\",\"semanticId\":\"urn:muninn:test:JoiningResult/SequenceNumber\",\"range\":null},{\"name\":\"IsPartial\",\"type\":\"Boolean\",\"semanticId\":\"urn:muninn:test:JoiningResult/IsPartial\",\"range\":null},{\"name\":\"IsSimulated\",\"type\":\"Boolean\",\"semanticId\":\"urn:muninn:test:JoiningResult/IsSimulated\",\"range\":null},{\"name\":\"ResultEvaluation\",\"type\":\"Int32\",\"semanticId\":\"urn:muninn:test:JoiningResult/ResultEvaluation\",\"range\":null},{\"name\":\"VehicleId\",\"type\":\"String\",\"semanticId\":\"urn:muninn:test:JoiningResult/VehicleId\",\"range\":null},{\"name\":\"JointId\",\"type\":\"String\",\"semanticId\":\"urn:muninn:test:JoiningResult/JointId\",\"range\":null},{\"name\":\"Torque\",\"type\":\"Double\",\"semanticId\":\"urn:muninn:test:JoiningResult/Torque\",\"range\":null}],\"params\":[],\"conformsTo\":null}",
   "definition_sha256": "136219925c23504dac8aa5c5829d8f16ecd4902ceafc16894272ae3351506c13",

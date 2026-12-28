@@ -3,7 +3,7 @@
 ## Status
 
 - Version: 2
-- Draft, 2026-12-25. Not checked with a real joining controller. No code implements it.
+- Draft, 2026-12-25, last changed 2026-12-28. It has not been checked with a real joining controller. The consumers in the table "Consumers" are implemented. Muninn sends these records only with `--joining-results`, which is for tests.
 - Replaces version 1 (`q-wire-event.md`), which nobody implemented. Version 1 stays as a record of an experiment.
 - Removed from version 1: the rules that confirm a time when no result is missing (`through`, `time-order`, `Intake/ServerTime`, `Intake/EventDelayMs`, E13, E18, E20 to E26). They depend on server behavior that OPC UA does not guarantee, and no real controller has been tested.
 - Rule numbers match version 1. Any number absent here has been removed. E32 to E34 are new.
@@ -15,7 +15,7 @@
 
 ## Why
 
-A tightening tool reports each result once, as an OPC UA event. Q-wire v2 numbers read cycles. It cannot carry a record that exists because an event happens.
+A joining system reports results as OPC UA events, can send the same result more than once, and can send a single result only inside a grouped result. Q-wire v2 numbers read cycles. It cannot carry a record that exists because an event happens.
 
 `sample_seq` shows what is lost after Muninn numbers it. It does not show a result that never reaches Muninn. Muninn reports each loss signal it receives. The absence of a signal does not prove that nothing is missing.
 
@@ -73,7 +73,7 @@ Names that start with `Intake/` are reserved. A governed definition must not con
 
 ### Joining results
 
-- **E6.** Each result Muninn receives becomes one record, even when Muninn receives the same `ResultId` again. Muninn does not remove duplicates because a controller may reuse an ID. Each received result event becomes one `joining-result` or one `rejected`, never both.
+- **E6.** Each result Muninn receives becomes one record, even when Muninn receives the same `ResultId` again. Muninn does not remove duplicates because a controller may reuse an ID. Each received result event becomes one `joining-result` or one `rejected`, never both. The only exception is when Muninn's own queue drops items while the store cannot be written. Those items become no record of their own. One `lost` with `store-failed` stands in their place (E15).
 - **E7.** The metric timestamp of every member is the event `Time`, also on a member without a value. `ua_statuscode`, `Quality`, and `ua_server_timestamp` are absent, because the event carries none for these fields.
 - **E8.** A member the server did not send is `is_null` with a `missing_reason`. Muninn fills in no default, no vehicle from a time or a visit, and no position from the order of arrival. It converts no unit. The intake configuration names the source item, the unit, and the type of every member.
 - **E9.** `SequenceNumber` is sent as a `String` of decimal digits, 0 to 18446744073709551615, without leading zeros. Its source is `UInt64`, and a consumer that reads numbers as binary64 cannot hold every value.
@@ -114,7 +114,7 @@ Rejection reasons. The first reason in this order that fits is used.
 | Value | When |
 | --- | --- |
 | `undecodable` | The event or the result could not be decoded. |
-| `requested-result` | The event is a `RequestedResultEventType`. The server-side filter already excludes it; this is a second check. |
+| `requested-result` | The event is a `RequestedResultEventType`. Muninn checks the type of every received event and does not rely on a filter in the server. |
 | `time-missing` | The event has no `Time`. |
 | `result-id-missing` | `ResultId` is absent, empty, or `NA`. |
 | `classification-missing` | `Classification` is absent and the intake configuration does not allow it. |
@@ -191,7 +191,7 @@ The two differences listed under "Known deviations" in `q-wire-v2.md` are not al
 | `forseti` engine | Check completeness and types against the definition and the intake table. Keep these records out of the period coverage, out of the sample number rule (S12), and out of the event time of other devices. Apply E19, E27 to E29, E33, and E34, and record each message that E31 does not understand. A result with `IsSimulated` true is not production evidence. |
 | `muninn-confirm` | No change expected. It confirms by number. This must be tested with these records. |
 
-None of these changes is made yet.
+As of 2026-12-28, the changes in `vor` (vor#32), the JSON bridge (sparkplug-governance-lab#44), and the `forseti` bridge and engine (forseti#68, forseti#69, forseti#75) are merged. They were tested with made-up records, not with records from Muninn; `muninn-confirm` has not been tested with these records.
 
 ## Rollout order
 
@@ -228,7 +228,11 @@ The producer and consumers share no code. Each side builds its own payloads from
 
 - An unpublished experiment decoded results against the official OPC UA model files. It used a test server, not a real controller.
 - In another experiment with Milo 1.1.8, results were lost when an event queue overflowed, when a subscription expired, when the server restarted, and when the reader was killed. The client received a loss signal for an overflow and for an expired subscription. A killed or restarted reader left no signal. The new stream starts with `opened`.
-- A second implementation of the consumer rules in Muninn's tests checked the shared cases. No consumer was tested.
+- A second implementation of the consumer rules in Muninn's tests checked the shared cases. `vor`, the JSON bridge, and `forseti` test the shared cases with their own code.
+- On 2026-12-28, a public OPC UA joining simulator was surveyed. It is one simulator, not a real controller. Depending on a setting, it sent single results as their own events, or only inside a batch, sync, or job result. A final torque was present only in results that completed several steps with a good evaluation. It accepted an event filter with `Not(OfType RequestedResultEventType)` with a good status and then sent no event at all. It reported a queue overflow as an event on the same subscription. Details are in section 4 of the design.
+- Muninn uses a server filter with only `OfType JoiningSystemResultReadyEventType`. It distinguishes requested results after they arrive.
+- The surveyed simulator dropped results from an event queue of size 1 without any signal. With sizes 2 and 5, it reported each overflow. Muninn therefore refuses an event queue smaller than 2.
+- On 2026-12-28, Muninn's test implementation ran between that simulator, a real MQTT broker, the `forseti` bridge, and Kafka. A second OPC UA client on the simulator was the reference. The cases were a broker outage, a short and a long OPC UA outage, a silent subscription, a killed Muninn, a restarted server, and a queue overflow. Every stored record reached Kafka. Results were missing only in the silent subscription and overflow cases, and both left a `lost` record. Details are in section 4 of the design.
 
 ## Limits and open points
 
@@ -238,3 +242,5 @@ The producer and consumers share no code. Each side builds its own payloads from
 - The version 1 rules for a confirmed time can return as a new version after a real device is shown to meet the server conditions listed there.
 - Open: the `idle` interval, the expected time in E17, the subscription queue size and lifetime, and the other members of the first governed definition. A server with several tools needs a member that names the tool.
 - No message size or rate has been measured for these records.
+- A single result that comes only inside a grouped result is not in these records. The grouped result becomes one `rejected`. When all single results also come as their own events, the grouped result still becomes a `rejected`, and E27 then applies to that visit.
+- A filter in the server can exclude every result without an error. Muninn cannot tell this from a time without results.
