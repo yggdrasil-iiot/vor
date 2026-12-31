@@ -21,17 +21,33 @@
       "name": "q-wire-event-v2",
       "producer": "yggdrasil-iiot/muninn",
       "path": "docs/contracts/q-wire-event-v2.md",
-      "commit": "84cdd89f7fac50980f3770ef0d924c1acfec8fa2",
-      "sha256": "46d20c937fa487e381925d21a30b4e705e3919650b8b851341d98e48af8503ed",
+      "commit": "e7c68b67ffaa222916a8e3cae0fe966fb23f1dad",
+      "sha256": "eb83cff8a3e2ae2b97be7db42f9a07b570667409a79e83c6e75a8e629d74e513",
       "copy": "docs/contracts/upstream/q-wire-event-v2.md"
     },
     {
       "name": "q-wire-event-v2-cases",
       "producer": "yggdrasil-iiot/muninn",
       "path": "docs/contracts/q-wire-event-v2-cases.json",
-      "commit": "84cdd89f7fac50980f3770ef0d924c1acfec8fa2",
-      "sha256": "fd8443918862542ae3ab322f7fd1d0e0bfb3ba7d4cda6f46ef0b5957ded530d2",
+      "commit": "e7c68b67ffaa222916a8e3cae0fe966fb23f1dad",
+      "sha256": "c24154fb7e9557cb16f627942c8f4e79c6954a516d34652577e8cd448b0b3423",
       "copy": "docs/contracts/upstream/q-wire-event-v2-cases.json"
+    },
+    {
+      "name": "q-wire-v3",
+      "producer": "yggdrasil-iiot/muninn",
+      "path": "docs/contracts/q-wire-v3.md",
+      "commit": "a616557e05212eb03256fb5b0c8e14575fe1f033",
+      "sha256": "75cde99c384e71059294c2ae5fae1c58d8cd5fa2218f9a0c42e86cc35a863068",
+      "copy": "docs/contracts/upstream/q-wire-v3.md"
+    },
+    {
+      "name": "q-wire-session",
+      "producer": "yggdrasil-iiot/muninn",
+      "path": "docs/contracts/q-wire-session.md",
+      "commit": "e7c68b67ffaa222916a8e3cae0fe966fb23f1dad",
+      "sha256": "c49ad578bb220d5f7576364a976efd6dda9afd100a3044e5b75cd4a3fe7d17f7",
+      "copy": "docs/contracts/upstream/q-wire-session.md"
     }
   ]
 }

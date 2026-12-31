@@ -168,10 +168,12 @@ def metric(name: str, value: float | None = 217.25, *, timestamp: int | None = N
            server: int | None = None, quality: int | None = 192, datatype: int = 10,
            status_slot: str = "long", is_null: bool = False, missing_reason: str | None = None,
            historical: bool = False, sample_stream: str | None = None, sample_seq: int | None = None,
-           definition_sha256: str | None = None, sampled_at: int | None = None, seq_type: int = 4) -> bytes:
+           definition_sha256: str | None = None, sampled_at: int | None = None, seq_type: int = 4,
+           extra: list[tuple[str, bytes]] | None = None) -> bytes:
     """A Metric as Eclipse Tahu writes it. `is_null` sets Metric.is_null (field 7) and writes no value; `historical`
     sets Metric.is_historical (field 5); `sample_stream` to
-    `sampled_at` are the Q-wire v2 properties, and `seq_type` the datatype `sample_seq` claims."""
+    `sampled_at` are the Q-wire v2 properties, and `seq_type` the datatype `sample_seq` claims. `extra` are
+    more properties as (key, PropertyValue bytes), in this order; a key may occur more than once."""
     body = _field(1, 2, name.encode())
     if timestamp is not None:
         body += _field(3, 0, timestamp)
@@ -198,6 +200,8 @@ def metric(name: str, value: float | None = 217.25, *, timestamp: int | None = N
         keys.append("sampled_at"), values.append(prop(8, sampled_at))
     if definition_sha256 is not None:
         keys.append("definition_sha256"), values.append(prop(12, definition_sha256))
+    for key, value_ in extra or []:
+        keys.append(key), values.append(value_)
     if keys:
         ps = b"".join(_field(1, 2, k.encode()) for k in keys) + b"".join(_field(2, 2, v) for v in values)
         body += _field(9, 2, ps)

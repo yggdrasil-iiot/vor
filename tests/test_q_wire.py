@@ -30,6 +30,9 @@ ROWS = {
     "status-absent": dict(status=None, quality=None, timestamp=TS, server=SERVER),
     "value-absent": dict(status=BAD, quality=0, timestamp=TS, server=SERVER),
     "type-mismatch": dict(status=0, quality=192, timestamp=TS, server=SERVER),
+    # The two reasons of Q-wire v3 (W32): the equipment offers no variable with the name, or several.
+    "member-absent": dict(status=None, quality=None, timestamp=None, server=None),
+    "duplicate-name": dict(status=None, quality=None, timestamp=None, server=None),
 }
 
 
