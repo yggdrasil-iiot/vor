@@ -98,9 +98,8 @@ def test_data_after_a_device_death_is_not_used_but_counts_in_the_sequence():
     c = dead()
     c.on_message(TOPIC, payload(3, value(2.0)))
     assert temp(c) is None and recorded(c) == {"device-dead": 1}
-    c.on_message(DBIRTH, payload(4, value(3.0)))
-    c.on_message(TOPIC, payload(5, value(4.0)))
-    assert temp(c).value == 4.0
+    c.on_message(TOPIC + "-2", payload(4, value(5.0)))
+    assert temp(c, DEVICE + "-2").value == 5.0
 
 
 def test_a_device_death_leaves_another_device_and_the_node_alone():
@@ -324,10 +323,21 @@ def test_numbers_do_not_order_a_stream_that_two_births_have_replaced():
     assert temp(c) is None
 
 
-def test_without_numbers_a_device_birth_in_the_same_node_birth_brings_the_device_back():
+def test_without_numbers_too_only_a_new_node_birth_brings_the_device_back():
     c = dead()
     c.on_message(DBIRTH, payload(3, value(3.0)))
-    assert temp(c).value == 3.0
+    c.on_message(TOPIC, payload(4, value(4.0)))
+    assert temp(c) is None and recorded(c) == {"device-dead": 2}
+    for step in [(NBIRTH, payload(0)), (DBIRTH, payload(1, value(5.0)))]:
+        c.on_message(*step)
+    assert temp(c).value == 5.0
+
+
+def test_a_late_birth_of_the_node_birth_before_brings_no_dead_device_back():
+    # without numbers a birth of the earlier session can carry just the seq that is expected
+    c = run((NBIRTH, payload(0)), (DBIRTH + "-2", payload(1, value(1.0))), (DBIRTH + "-3", payload(2, value(1.0))),
+            (NBIRTH, payload(0)), (DBIRTH, payload(1, value(20.0))), (DDEATH, payload(2)), (DBIRTH, payload(3, value(10.0))))
+    assert temp(c) is None
 
 
 def test_the_numbers_kept_do_not_grow():

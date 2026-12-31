@@ -178,11 +178,11 @@ class SampleCache:
 
     def _comes_back(self, node: tuple[str, str], device: str | None, number: tuple[str, int] | None) -> bool:
         """Whether a DBIRTH brings a dead device back: under an NBIRTH after the death, and not of the birth the device died under
-        or of an earlier one of its stream (SB12, SB24 c). An edge without birth numbers may send the DBIRTH alone: the session is
-        open, so its seq shows that it came after the death. One death is held: of two streams the later message counts."""
+        or of an earlier one of its stream (SB12, SB24 c). The seq alone is no proof: without birth numbers, a late DBIRTH of the
+        session before can carry just the expected one. One death is held: of two streams the later message counts."""
         births, died_under = self._dead[node][device]
         current = self._numbers.get(node, (None, None))[0]
-        return (self._birth_count.get(node, 0) > births or current is None) and not any(
+        return self._birth_count.get(node, 0) > births and not any(
             n is not None and died_under is not None and n[0] == died_under[0] and n[1] <= died_under[1] for n in (current, number))
 
     def connected(self) -> None:
