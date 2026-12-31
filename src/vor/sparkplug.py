@@ -8,6 +8,7 @@ type, so a newer writer does not break this reader.
 from __future__ import annotations
 
 import struct
+from collections import Counter
 from dataclasses import dataclass, field
 
 # Sparkplug B DataType codes.
@@ -108,6 +109,8 @@ class Metric:
     value: object = None
     properties: dict = field(default_factory=dict)
     property_types: dict = field(default_factory=dict)
+    # Keys that occur more than once in the property set; `properties` holds the last value of each.
+    repeated_properties: frozenset = frozenset()
 
 
 @dataclass
@@ -117,8 +120,8 @@ class Payload:
     metrics: list[Metric] = field(default_factory=list)
 
 
-def _property_set(buf: bytes) -> tuple[dict, dict]:
-    """The values and the datatypes of a property set, by key."""
+def _property_set(buf: bytes) -> tuple[dict, dict, frozenset]:
+    """The values and the datatypes of a property set, by key, and the keys that occur more than once."""
     keys, values = [], []
     for number, wire, v in _fields(buf):
         if number == 1 and wire == 2:
@@ -127,7 +130,8 @@ def _property_set(buf: bytes) -> tuple[dict, dict]:
             values.append(_property_value(v))
     if len(keys) != len(values):
         raise DecodeError("property keys and values differ in count")
-    return ({k: v for k, (_, v) in zip(keys, values)}, {k: t for k, (t, _) in zip(keys, values)})
+    return ({k: v for k, (_, v) in zip(keys, values)}, {k: t for k, (t, _) in zip(keys, values)},
+            frozenset(k for k, n in Counter(keys).items() if n > 1))
 
 
 def _property_value(buf: bytes):
@@ -153,7 +157,7 @@ def _property_value(buf: bytes):
 
 
 def _metric(buf: bytes) -> Metric:
-    m, slots = Metric(), {}
+    m, slots, has_properties = Metric(), {}, False
     for number, wire, v in _fields(buf):
         if number == 1 and wire == 2:
             m.name = v.decode("utf-8")
@@ -168,7 +172,10 @@ def _metric(buf: bytes) -> Metric:
         elif number == 7 and wire == 0:
             m.is_null = bool(v)
         elif number == 9 and wire == 2:
-            m.properties, m.property_types = _property_set(v)
+            if has_properties:   # taking the last set would lose a status or a missing_reason in the first
+                raise DecodeError("a metric with two property sets")
+            m.properties, m.property_types, m.repeated_properties = _property_set(v)
+            has_properties = True
         elif number == 10 and wire == 0:
             slots["int"] = v
         elif number == 11 and wire == 0:

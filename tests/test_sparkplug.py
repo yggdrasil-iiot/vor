@@ -2,7 +2,7 @@
 
 import pytest
 
-from helpers import _field, metric, payload
+from helpers import _field, metric, payload, prop
 from vor import sparkplug
 
 
@@ -51,3 +51,11 @@ def test_truncated_input_is_an_error():
 def test_malformed_fields_are_decode_errors(body):
     with pytest.raises(sparkplug.DecodeError):
         sparkplug.decode(payload(1, body))
+
+
+def test_two_property_sets_on_a_metric_are_a_decode_error():
+    """A metric has one property set. Taking the last one would lose a status or a missing_reason in the first."""
+    first = _field(1, 2, b"missing_reason") + _field(2, 2, prop(12, "read-failed"))
+    second = _field(1, 2, b"Quality") + _field(2, 2, prop(3, 192))
+    with pytest.raises(sparkplug.DecodeError):
+        sparkplug.decode(payload(1, metric("T", quality=None, status=None) + _field(9, 2, first) + _field(9, 2, second)))

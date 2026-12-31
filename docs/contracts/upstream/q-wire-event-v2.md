@@ -3,13 +3,13 @@
 ## Status
 
 - Version: 2
-- Draft, 2026-12-25, last changed 2026-12-28. It has not been checked with a real joining controller. The consumers in the table "Consumers" are implemented. Muninn sends these records only with `--joining-results`, which is for tests.
+- Draft, 2026-12-25, last changed 2026-12-31. It has not been checked with a real joining controller. The consumers in the table "Consumers" are implemented. Muninn sends these records only with `--joining-results`, which is for tests.
 - Replaces version 1 (`q-wire-event.md`), which nobody implemented. Version 1 stays as a record of an experiment.
 - Removed from version 1: the rules that confirm a time when no result is missing (`through`, `time-order`, `Intake/ServerTime`, `Intake/EventDelayMs`, E13, E18, E20 to E26). They depend on server behavior that OPC UA does not guarantee, and no real controller has been tested.
-- Rule numbers match version 1. Any number absent here has been removed. E32 to E34 are new.
+- Rule numbers match version 1. Any number absent here has been removed. E32 to E36 are new. E35, E36 and the birth number are not implemented.
 - Owner: `muninn` (the producer).
 - Consumers: `vor`, the `forseti` bridge and engine, the `sparkplug-governance-lab` JSON bridge, `muninn-confirm`.
-- Base: `q-wire.md` (v1, W1 to W8) and `q-wire-v2.md` (W9 to W24). The table "Which Q-wire rules apply" states which of those rules hold here.
+- Base: `q-wire.md` (v1, W1 to W8) and `q-wire-v2.md` (W9 to W24). `q-wire-session.md` adds the birth number and the `DDEATH` (SB1 to SB24). The table "Which Q-wire rules apply" states which of those rules hold here.
 - Design: `../design/2026-12-25-joining-result-events.md`.
 - Change rule: this file may change while it is a draft. Once accepted, any change to a field or rule requires a new version.
 
@@ -41,6 +41,8 @@ A joining system reports results as OPC UA events, can send the same result more
 | `record_kind` | metric property | `String` | every metric of a `DDATA` and of the `DBIRTH` | `joining-result`, `intake-coverage`, or, in the `DBIRTH` only, `declaration`. |
 | `sample_stream`, `sample_seq` | as in v2 | as in v2 | every metric of a `DDATA` | The stream and number of the record. |
 | `is_historical`, `definition_sha256` | as in v2 | as in v2 | as in v2 | The message is a replay, and the definition it was read under. A record stored while the session was down is sent as a replay, also the first time. |
+
+Every `NBIRTH`, `DBIRTH`, `DDATA` and `DDEATH` also carries `birth_stream` and `birth_seq` on metric 0 (`q-wire-session.md`). They are the only properties that may differ between the metrics of one message for this reason. They are not part of the content of a record, and E30 does not count them as a difference.
 
 `sampled_at` is not used. The `NBIRTH` is the same as in Q-wire and carries no `record_kind`.
 
@@ -98,6 +100,8 @@ New missing reasons:
 - **E15.** `lost` is written for every loss signal, at the place in the order where the signal was received. When Muninn's own queue had to drop something, `lost` stands where the dropped items would have stood. A new subscription is never dropped from that queue. A loss signal of a subscription that was already replaced needs no `lost`.
 - **E16.** Results of a replaced subscription that arrive late are sent like any other result.
 - **E17.** If neither a notification nor a subscription keep-alive arrives within the expected time, Muninn reads `ServerStatus.CurrentTime` to test the connection. If the read fails, Muninn waits for the connection. If reads succeed and the subscription stays silent, Muninn writes `lost` with `subscription-silent` and subscribes again. Muninn does not send the value it reads.
+- **E35.** When Muninn treats the device as lost (SB10), it sends a `DDEATH` for the joining device as well. The statement in SB10 that no record is created does not apply here: the intake still stores what it has to report, such as a `lost`. While the device is dead, Muninn writes no `idle`; this takes precedence over E14. Muninn sends nothing for the device while it is dead, not even a replay. When the connection returns, Muninn sends `NBIRTH` and `DBIRTH`, and then sends every unconfirmed stored record as a replay. The existing limits remain: a record of another definition (W16), a record of W35, and a record that the store has dropped are not sent. Muninn raises an alarm that names their numbers. A `DDEATH` is not a loss signal and says nothing about missing results.
+- **E36.** A silent subscription on a working connection (E17) is no reason for a `DDEATH`.
 
 Loss reasons:
 
@@ -178,6 +182,9 @@ These rules work on the set of records a consumer holds, ordered by number. The 
 | W22 | Applies, extended by E30 to E32. |
 | W23 | Applies. Neither message is evidence. |
 | W24 | Replaced by E19. |
+| SB1 to SB9 and SB13 to SB24 | Apply. |
+| SB10 | Changed by E35. |
+| SB11 and SB12 | Apply. The metric of the `DDEATH` has no `record_kind`. |
 
 The two differences listed under "Known deviations" in `q-wire-v2.md` are not allowed here for `vor` and `forseti`: a refused message is recorded, and a number in conflict never counts as delivered. `muninn-confirm` keeps confirming what is stored (C1, C10); a confirmation says nothing about a conflict.
 
@@ -222,6 +229,10 @@ The producer and consumers share no code. Each side builds its own payloads from
 | two different messages with one number | a conflict (W23); neither is used |
 | a valid message and a malformed one with the same number, in both orders | the valid one stands |
 | mixed or missing `record_kind`, or no v2 field at all | malformed and recorded |
+| OPC UA is down longer than the set time with stored records waiting, same definition, within store limits | `DDEATH`; nothing sent; after the new birth, the records are sent as replays with none missing |
+| The definition changes while the device is dead | records of the old definition are not sent; an alarm names their numbers |
+| Subscription silent, connection works | `lost` with `subscription-silent`, no `DDEATH` |
+| Consumer, `DDEATH` of a joining device | No value appears, and no result counts as missing because of it |
 | replayed result and `DBIRTH` in `vor` and the JSON bridge | no current value appears |
 
 ## Evidence

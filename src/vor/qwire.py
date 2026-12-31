@@ -19,7 +19,9 @@ SAMPLE_STREAM, SAMPLE_SEQ, DEFINITION_SHA256 = "sample_stream", "sample_seq", "d
 SAMPLED_AT = "sampled_at"
 RECORD_KIND = "record_kind"
 MAX_SAMPLE_SEQ = 2**53 - 1
-MALFORMED, NOT_UNDERSTOOD = "malformed", "not-understood"
+MALFORMED, NOT_UNDERSTOOD, DEVICE_DEAD, EARLIER_BIRTH = "malformed", "not-understood", "device-dead", "earlier-birth"
+BIRTH_STREAM, BIRTH_SEQ = "birth_stream", "birth_seq"
+TIMESTAMP_ORIGIN, READ_START = "timestamp_origin", "muninn-read-start"
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _TYPES = {"Int8": INT8, "Int16": INT16, "Int32": INT32, "Int64": INT64, "UInt8": UINT8, "UInt16": UINT16,
@@ -39,7 +41,7 @@ _MAY_BE_MISSING = {"Intake/EventTime", "Intake/ResultId", "Intake/SequenceNumber
 
 @dataclass(frozen=True)
 class Unused:
-    """Why a message was not used: MALFORMED or NOT_UNDERSTOOD, and what was wrong with it."""
+    """Why a message was not used: MALFORMED, NOT_UNDERSTOOD, DEVICE_DEAD or EARLIER_BIRTH, and what was wrong with it."""
     verdict: str
     reason: str
 
@@ -66,6 +68,35 @@ def _common(metrics: list[sparkplug.Metric], name: str, datatype: int):
     first = metrics[0].properties.get(name)
     same = all(m.property_types.get(name) == datatype and m.properties.get(name) == first for m in metrics)
     return first if same else None
+
+
+def birth_number(metrics: list[sparkplug.Metric]) -> tuple[str, int] | None:
+    """The birth number of a message (Q-wire session, SB13): stream and seq from metric 0. None without one or with a faulty one."""
+    keys = (BIRTH_STREAM, BIRTH_SEQ)
+    if not metrics or any(k in m.properties for m in metrics[1:] for k in keys):
+        return None
+    m = metrics[0]
+    stream, seq = m.properties.get(BIRTH_STREAM), m.properties.get(BIRTH_SEQ)
+    if any(k in m.repeated_properties for k in keys) or stream is None or seq is None:
+        return None
+    if m.property_types[BIRTH_STREAM] != STRING or m.property_types[BIRTH_SEQ] != INT64:
+        return None
+    if not isinstance(stream, str) or _UUID.fullmatch(stream) is None or not isinstance(seq, int) or not 1 <= seq <= MAX_SAMPLE_SEQ:
+        return None
+    return stream, seq
+
+
+def source_timestamp(m: sparkplug.Metric) -> tuple[int | None, str | None]:
+    """The OPC UA source timestamp of a metric, and what is wrong with its `timestamp_origin`, if anything (Q-wire v3, W28).
+
+    The key alone decides: a metric that carries it has no source timestamp, whatever the value of the property says."""
+    if TIMESTAMP_ORIGIN not in m.properties:
+        return m.timestamp, None
+    if TIMESTAMP_ORIGIN in m.repeated_properties:
+        return None, "repeated"
+    if m.property_types[TIMESTAMP_ORIGIN] != STRING or m.properties[TIMESTAMP_ORIGIN] != READ_START:
+        return None, "unknown value"
+    return None, "no timestamp" if m.timestamp is None else None
 
 
 def is_v2(metrics: list[sparkplug.Metric]) -> bool:

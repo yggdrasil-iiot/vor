@@ -24,6 +24,14 @@ Q-wire event v2 (draft, docs/contracts/upstream/q-wire-event-v2.md): a device wh
 joining results, which are events and never current values. Nothing of such a device is cached, its DBIRTH included,
 until a later birth says otherwise; its messages only take their place in the seq check (E19). A malformed message,
 and one of a kind this reader does not know, is counted in `unused_messages` and logged the first time.
+
+Q-wire v3 (docs/contracts/upstream/q-wire-v3.md): a metric that carries `timestamp_origin` has the time of Muninn's read
+instead of a source timestamp. It is cached without a source timestamp, so no policy takes it for a fresh reading (W28).
+
+Q-wire session (docs/contracts/upstream/q-wire-session.md): after a DDEATH the data of that device takes its place in
+the seq check but is not used until the device's own DBIRTH (SB19) under a later NBIRTH (SB12). The birth number is not
+required (SB18). Where a message has one, it says first which birth the message belongs to (SB24): one of an earlier birth
+is counted and otherwise ignored, its seq too, and one of a birth whose NBIRTH has not arrived closes the session.
 """
 
 from __future__ import annotations
@@ -40,8 +48,9 @@ NAMESPACE = "spBv1.0"
 QUALITY, UA_STATUSCODE, UA_SERVER_TIMESTAMP = "Quality", "ua_statuscode", "ua_server_timestamp"
 MISSING_REASON = "missing_reason"
 BD_SEQ, GOVERNED_DEFINITION = "bdSeq", "governed_definition"
-# The missing-reasons table of Q-wire v1. Any other value is still a missing reading (fail closed).
-MISSING_REASONS = ("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch")
+# The missing-reasons table of Q-wire v1, and the two of v3 (W32). Any other value is still a missing reading (fail closed).
+MISSING_REASONS = ("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch",
+                   "member-absent", "duplicate-name")
 
 log = logging.getLogger(__name__)
 
@@ -66,7 +75,7 @@ class Sample:
 
 @dataclass(frozen=True)
 class UnusedMessage:
-    """The device whose DDATA was not used, the verdict (malformed or not-understood) and what was wrong."""
+    """The device whose message was not used, the verdict (malformed, not-understood, device-dead or earlier-birth) and why."""
     group: str
     edge: str
     device: str | None
@@ -94,9 +103,16 @@ class SampleCache:
         self._definitions: dict[tuple[str, str], qwire.Definition | None] = {}
         self._joining: dict[tuple[str, str], set[str | None]] = {}
         self._unused: dict[UnusedMessage, int] = {}
+        self._birth_count: dict[tuple[str, str], int] = {}   # accepted NBIRTHs, a repeated one counted once
+        # The birth numbers of the last accepted NBIRTH and of the one before it; None for an NBIRTH without one.
+        self._numbers: dict[tuple[str, str], tuple[tuple[str, int] | None, tuple[str, int] | None]] = {}
+        self._missed: dict[tuple[str, str], tuple[str, int]] = {}   # the largest number seen of a birth whose NBIRTH has not arrived
+        # Dead devices: `_birth_count` at the death, and the number of the birth they died under.
+        self._dead: dict[tuple[str, str], dict[str, tuple[int, tuple[str, int] | None]]] = {}
+        self._timestamp_faults: dict[tuple[str, str, str | None, str, str], int] = {}
 
     def unused_messages(self) -> dict[UnusedMessage, int]:
-        """DDATA messages that broke Q-wire or were not understood since start, with how often each kind arrived."""
+        """Messages not used since start, by device, verdict and reason, with how often each kind arrived."""
         with self._lock:
             return dict(self._unused)
 
@@ -104,7 +120,18 @@ class SampleCache:
         key = UnusedMessage(group, edge, device, why.verdict, why.reason)
         self._unused[key] = self._unused.get(key, 0) + 1
         if self._unused[key] == 1:
-            log.warning("%s DDATA of %r/%r/%r not used: %s", why.verdict, group, edge, device, why.reason)
+            log.warning("%s message of %r/%r/%r not used: %s", why.verdict, group, edge, device, why.reason)
+
+    def timestamp_faults(self) -> dict[tuple[str, str, str | None, str, str], int]:
+        """Metrics with a broken `timestamp_origin` since start, by (group, edge, device, metric, what was wrong)."""
+        with self._lock:
+            return dict(self._timestamp_faults)
+
+    def _record_timestamp_fault(self, group: str, edge: str, device: str | None, metric: str, why: str) -> None:
+        key = (group, edge, device, metric, why)
+        self._timestamp_faults[key] = self._timestamp_faults.get(key, 0) + 1
+        if self._timestamp_faults[key] == 1:
+            log.warning("timestamp_origin of %r/%r/%r/%r: %s; read as no source timestamp", *key)
 
     def missing_counts(self) -> dict[str | None, int]:
         """Missing readings cached since start, by raw missing_reason (None: the metric carried no reason)."""
@@ -127,6 +154,37 @@ class SampleCache:
                     if k[0] == group and k[1] == edge and (device is None or k[2] == device)]:
             del self._samples[key]
 
+    def _earlier(self, node: tuple[str, str], number: tuple[str, int] | None) -> bool:
+        """Whether the number names a birth before the last accepted one (SB24 b). Two streams have no order."""
+        current, previous = self._numbers.get(node, (None, None))
+        if number is None or number == current:
+            return False
+        return number == previous or any(n is not None and n[0] == number[0] and number[1] < n[1] for n in (current, previous))
+
+    def _not_seen_yet(self, node: tuple[str, str], number: tuple[str, int] | None) -> bool:
+        """Whether the number names a birth after the last accepted one, in its stream (SB24 c)."""
+        current = self._numbers.get(node, (None, None))[0]
+        return number is not None and current is not None and number[0] == current[0] and number[1] > current[1]
+
+    def _died(self, node: tuple[str, str], device: str, number: tuple[str, int] | None) -> None:
+        """Remembers a death, and of two the number that can still matter: that of a birth whose NBIRTH has not arrived."""
+        dead, held = self._dead.setdefault(node, {}), None
+        if device in dead:
+            held = dead[device][1]
+        if held is not None and (number is None or number == self._numbers.get(node, (None, None))[0]
+                                 or (number[0] == held[0] and number[1] < held[1])):
+            number = held
+        dead[device] = (self._birth_count.get(node, 0), number)
+
+    def _comes_back(self, node: tuple[str, str], device: str | None, number: tuple[str, int] | None) -> bool:
+        """Whether a DBIRTH brings a dead device back: under an NBIRTH after the death, and not of the birth the device died under
+        or of an earlier one of its stream (SB12, SB24 c). The seq alone is no proof: without birth numbers, a late DBIRTH of the
+        session before can carry just the expected one. One death is held: of two streams the later message counts."""
+        births, died_under = self._dead[node][device]
+        current = self._numbers.get(node, (None, None))[0]
+        return self._birth_count.get(node, 0) > births and not any(
+            n is not None and died_under is not None and n[0] == died_under[0] and n[1] <= died_under[1] for n in (current, number))
+
     def connected(self) -> None:
         """A new broker connection: births may have been missed, so no NDEATH can be told apart as a late one."""
         with self._lock:
@@ -147,6 +205,7 @@ class SampleCache:
                 self._drop(group, edge)
             return
         node = (group, edge)
+        number = qwire.birth_number(payload.metrics)
         with self._lock:
             if kind == "NDEATH":
                 born, died = self._bd_seq.get(node), _birth_metric(payload, BD_SEQ)
@@ -155,8 +214,24 @@ class SampleCache:
                 self._next_seq.pop(node, None)
                 self._drop(group, edge)
                 return
+            if kind not in ("NBIRTH", "NDATA", "DBIRTH", "DDATA", "DDEATH"):
+                return
+            origins = [qwire.source_timestamp(m) for m in payload.metrics]
+            if kind in ("NDATA", "DBIRTH", "DDATA"):
+                for m, (_, fault) in zip(payload.metrics, origins):   # recorded whether or not the message is used (W28)
+                    if fault:
+                        self._record_timestamp_fault(group, edge, device, m.name, fault)
+            missed = self._missed.get(node)
+            if self._earlier(node, number) or (kind == "NBIRTH" and missed and number and number[0] == missed[0] and number[1] < missed[1]):
+                self._record_unused(group, edge, device, qwire.Unused(qwire.EARLIER_BIRTH, f"{kind} of an earlier birth"))
+                return
             if kind == "NBIRTH":
                 self._drop(group, edge)
+                current, previous = self._numbers.get(node, (None, None))
+                if number is None or number != current:
+                    self._birth_count[node] = self._birth_count.get(node, 0) + 1
+                    self._numbers[node] = (number, current)
+                self._missed.pop(node, None)
                 self._bd_seq[node] = _birth_metric(payload, BD_SEQ)
                 self._definitions[node] = qwire.definition(_birth_metric(payload, GOVERNED_DEFINITION))
                 self._joining[node] = set()
@@ -165,7 +240,13 @@ class SampleCache:
                 else:
                     self._next_seq.pop(node, None)
                 return
-            if kind not in ("NDATA", "DBIRTH", "DDATA", "DDEATH"):
+            if kind == "DDEATH" and device is not None:   # at once, whatever the seq says, also in a closed session (SB19)
+                self._died(node, device, number)
+                self._drop(group, edge, device)
+            if self._not_seen_yet(node, number):
+                self._missed[node] = max(number, missed) if missed else number
+                self._next_seq.pop(node, None)
+                self._drop(group, edge)
                 return
             expected = self._next_seq.get(node)
             if expected is None:
@@ -176,8 +257,15 @@ class SampleCache:
                 return
             self._next_seq[node] = (expected + 1) % 256
             if kind == "DDEATH":
-                self._drop(group, edge, device)
+                if device is None:
+                    self._drop(group, edge)
                 return
+            if device in self._dead.get(node, {}):
+                if kind == "DBIRTH" and self._comes_back(node, device, number):
+                    del self._dead[node][device]
+                else:
+                    self._record_unused(group, edge, device, qwire.Unused(qwire.DEVICE_DEAD, "sent by a device after its DDEATH, or before it and late"))
+                    return
             joining = self._joining[node]
             if any(qwire.RECORD_KIND in m.properties for m in payload.metrics):
                 joining.add(device)
@@ -191,7 +279,7 @@ class SampleCache:
                     self._record_unused(group, edge, device, why)
                 if why or device in joining or payload.metrics[0].is_historical:
                     return
-            for m in payload.metrics:
+            for m, (source, _) in zip(payload.metrics, origins):
                 if m.name is None:
                     continue
                 props = m.properties
@@ -204,7 +292,7 @@ class SampleCache:
                     topic=topic, device=device, metric=m.name, datatype=m.datatype,
                     value=None if missing else m.value,
                     quality=props.get(QUALITY), status_code=props.get(UA_STATUSCODE),
-                    source_timestamp=m.timestamp, server_timestamp=props.get(UA_SERVER_TIMESTAMP),
+                    source_timestamp=source, server_timestamp=props.get(UA_SERVER_TIMESTAMP),
                     received_at=received_at, seq=payload.seq, missing=missing, missing_reason=reason)
 
 
